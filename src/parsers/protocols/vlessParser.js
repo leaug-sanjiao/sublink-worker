@@ -9,13 +9,14 @@ export function parseVless(url) {
     if (tls.reality) {
         tls.utls = {
             enabled: true,
-            fingerprint: 'chrome'
+            fingerprint: params.fp || 'chrome'
         };
     }
     const transport = params.type !== 'tcp' ? createTransportConfig(params) : undefined;
 
     // `udp` is a Clash-only flag; ClashConfigBuilder reads it, SingboxConfigBuilder strips it.
     const udp = params.udp !== undefined ? parseBool(params.udp) : undefined;
+    const mlkem = parseBool(params['support-x25519mlkem768']);
 
     return {
         type: 'vless',
@@ -27,6 +28,7 @@ export function parseVless(url) {
         tls,
         transport,
         flow: params.flow ?? undefined,
+        ...(mlkem !== undefined ? { support_x25519mlkem768: mlkem } : {}),
         ...(udp !== undefined ? { udp } : {})
     };
 }

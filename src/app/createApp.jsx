@@ -418,9 +418,9 @@ export function createApp(bindings = {}) {
 
     app.post('/config', async (c) => {
         try {
-            const { type, content } = await c.req.json();
+            const { type, content, permanent } = await c.req.json();
             const storage = requireConfigStorage(services.configStorage);
-            const configId = await storage.saveConfig(type, content);
+            const configId = await storage.saveConfig(type, content, { permanent: permanent === true });
             return c.text(configId);
         } catch (error) {
             if (error instanceof SyntaxError) {

@@ -49,10 +49,15 @@ function getClashUdpValue(proxy, defaultEnabled = true) {
 
 export class ClashConfigBuilder extends BaseConfigBuilder {
     constructor(inputString, selectedRules, customRules, baseConfig, lang, userAgent, groupByCountry = false, enableClashUI = false, externalController, externalUiDownloadUrl, includeAutoSelect = true) {
+        // 完整模板未要求重建规则时，沿用原分流与分组顺序。
+        const useBaseRules = Array.isArray(baseConfig?.rules) && baseConfig.rules.length > 0
+            && Array.isArray(baseConfig?.['proxy-groups']) && baseConfig['proxy-groups'].length > 0
+            && !selectedRules?.length && !customRules?.length;
         if (!baseConfig) {
             baseConfig = CLASH_CONFIG;
         }
         super(inputString, baseConfig, lang, userAgent, groupByCountry, includeAutoSelect);
+        this.useBaseRules = useBaseRules;
         this.selectedRules = selectedRules;
         this.customRules = customRules;
         this.countryGroupNames = [];
@@ -223,6 +228,8 @@ export class ClashConfigBuilder extends BaseConfigBuilder {
                     'reality-opts': proxy.tls?.reality?.enabled ? {
                         'public-key': proxy.tls.reality.public_key,
                         'short-id': proxy.tls.reality.short_id,
+                        ...(typeof proxy.support_x25519mlkem768 === 'boolean'
+                            ? { 'support-x25519mlkem768': proxy.support_x25519mlkem768 } : {}),
                     } : undefined,
                     'grpc-opts': proxy.transport?.type === 'grpc' ? {
                         'grpc-service-name': proxy.transport.service_name,
@@ -273,6 +280,8 @@ export class ClashConfigBuilder extends BaseConfigBuilder {
                     'reality-opts': proxy.tls?.reality?.enabled ? {
                         'public-key': proxy.tls.reality.public_key,
                         'short-id': proxy.tls.reality.short_id,
+                        ...(typeof proxy.support_x25519mlkem768 === 'boolean'
+                            ? { 'support-x25519mlkem768': proxy.support_x25519mlkem768 } : {}),
                     } : undefined,
                     'grpc-opts': proxy.transport?.type === 'grpc' ? {
                         'grpc-service-name': proxy.transport.service_name,
@@ -678,20 +687,29 @@ export class ClashConfigBuilder extends BaseConfigBuilder {
         });
     }
 
+    addSelectors() {
+        if (!this.useBaseRules) super.addSelectors();
+    }
+
     // 生成规则
     generateRules() {
         return generateRules(this.selectedRules, this.customRules);
     }
 
     formatConfig() {
-        const rules = this.generateRules();
-        const useMrs = supportsMrsFormat(this.userAgent);
-        const { site_rule_providers, ip_rule_providers } = generateClashRuleSets(this.selectedRules, this.customRules, useMrs);
-        this.config['rule-providers'] = {
-            ...site_rule_providers,
-            ...ip_rule_providers
-        };
-        const ruleResults = emitClashRules(rules, this.t);
+        if (!this.useBaseRules) {
+            const rules = this.generateRules();
+            const useMrs = supportsMrsFormat(this.userAgent);
+            const { site_rule_providers, ip_rule_providers } = generateClashRuleSets(this.selectedRules, this.customRules, useMrs);
+            this.config['rule-providers'] = {
+                ...site_rule_providers,
+                ...ip_rule_providers
+            };
+            this.config.rules = [
+                ...emitClashRules(rules, this.t),
+                `MATCH,${this.t('outboundNames.Fall Back')}`
+            ];
+        }
 
         // Add proxy-providers if we have any
         if (this.providerUrls.length > 0) {
@@ -703,11 +721,6 @@ export class ClashConfigBuilder extends BaseConfigBuilder {
 
         sanitizeClashProxyGroups(this.config);
         this.validateProxyGroups();
-
-        this.config.rules = [
-            ...ruleResults,
-            `MATCH,${this.t('outboundNames.Fall Back')}`
-        ];
 
         // Enable Clash UI (external controller/dashboard) when requested or when custom UI params are provided
         if (this.enableClashUI || this.externalController || this.externalUiDownloadUrl) {

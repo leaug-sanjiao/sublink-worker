@@ -129,6 +129,8 @@ function convertYamlProxyFields(p) {
                 server: p.server,
                 server_port: parseInt(p.port),
                 uuid: p.uuid,
+                ...(typeof reality?.['support-x25519mlkem768'] === 'boolean'
+                    ? { support_x25519mlkem768: reality['support-x25519mlkem768'] } : {}),
                 tcp_fast_open: typeof p['fast-open'] !== 'undefined' ? !!p['fast-open'] : false,
                 tls,
                 transport,
@@ -185,6 +187,8 @@ function convertYamlProxyFields(p) {
                 server_port: parseInt(p.port),
                 password: p.password,
                 network: transport?.type || p.network || 'tcp',
+                ...(typeof reality?.['support-x25519mlkem768'] === 'boolean'
+                    ? { support_x25519mlkem768: reality['support-x25519mlkem768'] } : {}),
                 tcp_fast_open: typeof p['fast-open'] !== 'undefined' ? !!p['fast-open'] : false,
                 tls,
                 transport,

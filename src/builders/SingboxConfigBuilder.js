@@ -76,6 +76,7 @@ export class SingboxConfigBuilder extends BaseConfigBuilder {
         // (NetworkList in option/types.go); a stray "tcp" silently disables UDP for
         // every group that selects this node — including DNS hijack and fakeip.
         delete sanitized.udp;
+        delete sanitized.support_x25519mlkem768;
         delete sanitized.network;
 
         // Remove 'alpn' from root level - it should only exist inside 'tls' object for sing-box

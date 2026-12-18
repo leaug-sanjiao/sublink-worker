@@ -16,7 +16,7 @@ export function isFeedRequest(request) {
         && /^\/feed\/[a-f0-9]{64}\/[a-f0-9]{32}\/(clash|android|windows|nodes)$/.test(url.pathname);
 }
 
-async function libraryId(key) {
+async function digest(key) {
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
     return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 }
@@ -63,15 +63,21 @@ function userPlan(data, library, existing) {
     return user;
 }
 
-function publicView(id, library) {
+// The stored user ID is part of the download credential. Never expose it in lists.
+const managementId = user => digest('manage-user:' + user.id);
+const canShare = (library, user, format) => user.enabled && available(library, user, format)
+    && (format === 'clash' || user.mobile !== 'unsupported');
+
+async function publicView(library) {
     return {
         revision: library.revision,
         sources: library.sources.map(({ id, name, role, input }) => ({ id, name, role, lines: input.split('\n').length })),
-        users: library.users.map(user => ({
-            ...user, links: Object.fromEntries(formats
-                .filter(format => available(library, user, format))
-                .map(format => [format, feedPath(id, user, format)]))
-        }))
+        users: await Promise.all(library.users.map(async user => ({
+            id: await managementId(user), name: user.name, sources: user.sources,
+            enabled: user.enabled, mobile: user.mobile, main_exit: user.main_exit,
+            ai_exit: user.ai_exit, google_exit: user.google_exit, gemini_exit: user.gemini_exit,
+            formats: formats.filter(format => canShare(library, user, format))
+        })))
     };
 }
 
@@ -94,7 +100,7 @@ export function mountLibrary(app, kv, render) {
             const create = data.action === 'create';
             const key = create ? randomKey() + randomKey() : data.action === 'open' ? data.key : cookie;
             if (!keyPattern.test(key || '')) return c.json({ locked: true }, 401);
-            const id = await libraryId(key);
+            const id = await digest(key);
             let library = await load(kv, id);
             if (create) {
                 if (cookie || library) throw new ServiceError('已有来源库，请先退出再新建。', 409);
@@ -102,14 +108,18 @@ export function mountLibrary(app, kv, render) {
                 await kv.put('library:' + id, JSON.stringify(library));
             }
             if (!library) throw new ServiceError('找不到来源库，请检查管理密钥或稍后重试。', 404);
-            if (data.action === 'qr') {
-                const user = library.users.find(item => item.id === data.id && item.enabled);
-                if (!user || !available(library, user, data.format) ||
-                    (user.mobile === 'unsupported' && data.format !== 'clash')) deny();
+            const userById = async () => {
+                const ids = await Promise.all(library.users.map(managementId));
+                return library.users[ids.indexOf(data.id)];
+            };
+            if (data.action === 'qr' || data.action === 'link') {
+                const user = await userById();
+                if (!user || !canShare(library, user, data.format)) deny();
                 if (data.revision !== library.revision) throw new ServiceError('订阅已更新，请刷新后重试。', 409);
-                // Derive the URL from the current library so clients cannot substitute arbitrary links.
+                const path = feedPath(id, user, data.format);
+                if (data.action === 'link') return c.json({ path });
                 const qr = qrcode(0, 'M');
-                qr.addData(origin + feedPath(id, user, data.format));
+                qr.addData(origin + path);
                 qr.make();
                 return c.json({ image: qr.createDataURL(8, 32) });
             }
@@ -123,7 +133,7 @@ export function mountLibrary(app, kv, render) {
                 if (library.revision !== data.revision) throw new ServiceError('内容已更新，请刷新后再保存。', 409);
                 const source = data.action === 'source';
                 const list = source ? library.sources : library.users;
-                const existing = data.id ? list.find(item => item.id === data.id) : null;
+                const existing = !data.id ? null : source ? list.find(item => item.id === data.id) : await userById();
                 if (data.id && !existing) throw new InvalidConfigError('记录不存在。');
                 if (!existing && list.length >= 100) throw new InvalidConfigError('当前来源库已满。');
                 if (data.action === 'rotate' && !existing) throw new InvalidConfigError('请选择要重置的用户。');
@@ -150,7 +160,7 @@ export function mountLibrary(app, kv, render) {
                 library.revision = randomKey();
                 await kv.put('library:' + id, JSON.stringify(library));
             }
-            return c.json({ ...publicView(id, library), ...(create ? { recovery: key } : {}) });
+            return c.json({ ...await publicView(library), ...(create ? { recovery: key } : {}) });
         } catch (error) {
             return c.json({ error: error instanceof ServiceError ? error.message : '来源读取或保存失败，请稍后重试。' }, error instanceof ServiceError ? error.status : 400);
         }

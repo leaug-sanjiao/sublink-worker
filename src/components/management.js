@@ -52,11 +52,14 @@ function manageSubscriptions() {
         b.onclick = fn;
         return b;
     }
-    function copy(text, label) {
+    function copyLink(item, format) {
         return task(async () => {
+            const { path } = await api('link', { id: item.id, format });
+            if (!path?.startsWith('/feed/')) throw new Error('请刷新管理页后重试。');
+            const text = location.origin + path;
             try {
                 await navigator.clipboard.writeText(text);
-                message(label + '已复制，请只发送给使用者。');
+                message(clients[format] + ' 链接已复制，请只发送给使用者。');
             } catch {
                 el('copyText').value = text;
                 el('fallback').showModal();
@@ -73,9 +76,13 @@ function manageSubscriptions() {
         el('qrClients').replaceChildren();
     };
     el('qrClose').onclick = () => scanner.close();
-    window.addEventListener('pagehide', () => scanner.close());
+    window.addEventListener('pagehide', () => {
+        scanner.close();
+        el('fallback').close();
+        el('copyText').value = '';
+    });
     function showScanner(item) {
-        const keys = Object.keys(clients).filter(key => item.links[key] && (key === 'clash' || item.mobile !== 'unsupported'));
+        const keys = Object.keys(clients).filter(key => item.formats.includes(key));
         const image = el('qrImage');
         const status = el('qrStatus');
         const tabs = el('qrClients');
@@ -194,11 +201,8 @@ function manageSubscriptions() {
                 const links = node('div', null, 'links');
                 if (item.enabled) {
                     links.append(button('扫码订阅', () => showScanner(item), 'primary'));
-                    for (const key of ['clash', 'windows', 'android', 'nodes']) {
-                        const text = clients[key];
-                        if (!item.links[key]) continue;
-                        if (key !== 'clash' && item.mobile === 'unsupported') continue;
-                        links.append(button('复制 ' + text, () => copy(location.origin + item.links[key], text + ' 链接'), 'soft'));
+                    for (const key of item.formats) {
+                        links.append(button('复制 ' + clients[key], () => copyLink(item, key), 'soft'));
                     }
                     if (item.mobile !== 'routing') row.append(node('p', item.mobile === 'nodes' ? '此组合在手机端仅提供节点列表。' : '此组合暂不支持手机输出。'));
                 }
@@ -224,6 +228,7 @@ function manageSubscriptions() {
         if (data.locked) return;
         if (data.recovery) {
             el('copyText').value = data.recovery;
+            delete data.recovery;
             el('copyTitle').textContent = '保存你的管理密钥';
             el('copyHint').textContent = '仅在创建时显示一次。换浏览器或登录过期后，用它重新打开来源库。不要把它发给订阅用户。';
             el('fallback').showModal();

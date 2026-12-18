@@ -1,4 +1,5 @@
 import { InvalidConfigError, ServiceError } from './errors.js';
+import qrcode from 'qrcode-generator';
 
 const keyPattern = /^[0-9a-f]{64}$/;
 const formats = ['clash', 'android', 'windows', 'nodes'];
@@ -6,6 +7,8 @@ const roles = ['', 'smart', 'relay', 'novix', 'webshare', 'other'];
 const deny = () => { throw new ServiceError('订阅不存在或已停用', 404); };
 const randomKey = () => crypto.randomUUID().replace(/-/g, '');
 const aiOnly = (library, ids) => library.sources.some(s => ids.includes(s.id) && s.role === 'ai-only');
+const feedPath = (id, user, format) => '/feed/' + id + '/' + user.id + '/' + format;
+const available = (library, user, format) => formats.includes(format) && (format !== 'nodes' || !aiOnly(library, user.sources));
 
 export function isFeedRequest(request) {
     const url = new URL(request.url);
@@ -66,8 +69,8 @@ function publicView(id, library) {
         sources: library.sources.map(({ id, name, role, input }) => ({ id, name, role, lines: input.split('\n').length })),
         users: library.users.map(user => ({
             ...user, links: Object.fromEntries(formats
-                .filter(format => format !== 'nodes' || !aiOnly(library, user.sources))
-                .map(format => [format, '/feed/' + id + '/' + user.id + '/' + format]))
+                .filter(format => available(library, user, format))
+                .map(format => [format, feedPath(id, user, format)]))
         }))
     };
 }
@@ -99,6 +102,17 @@ export function mountLibrary(app, kv, render) {
                 await kv.put('library:' + id, JSON.stringify(library));
             }
             if (!library) throw new ServiceError('找不到来源库，请检查管理密钥或稍后重试。', 404);
+            if (data.action === 'qr') {
+                const user = library.users.find(item => item.id === data.id && item.enabled);
+                if (!user || !available(library, user, data.format) ||
+                    (user.mobile === 'unsupported' && data.format !== 'clash')) deny();
+                if (data.revision !== library.revision) throw new ServiceError('订阅已更新，请刷新后重试。', 409);
+                // Derive the URL from the current library so clients cannot substitute arbitrary links.
+                const qr = qrcode(0, 'M');
+                qr.addData(origin + feedPath(id, user, data.format));
+                qr.make();
+                return c.json({ image: qr.createDataURL(8, 32) });
+            }
             if (create || data.action === 'open' || data.action === 'logout') {
                 const logout = data.action === 'logout';
                 c.header('Set-Cookie', 'sub_manager=' + (logout ? '' : key) + '; HttpOnly; SameSite=Strict; Path=/manage; Max-Age=' +
@@ -149,7 +163,7 @@ export function mountLibrary(app, kv, render) {
             if (!isFeedRequest(c.req.raw)) deny();
             const library = await load(kv, c.req.param('id'));
             const user = library?.users.find(item => item.id === c.req.param('user') && item.enabled);
-            if (!user || (c.req.param('format') === 'nodes' && aiOnly(library, user.sources))) deny();
+            if (!user || !available(library, user, c.req.param('format'))) deny();
             return await render(c, library, user, c.req.param('format'));
         } catch (error) {
             if (error instanceof ServiceError && error.status === 404) return c.text('Not found', 404);

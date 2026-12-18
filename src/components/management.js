@@ -64,6 +64,47 @@ function manageSubscriptions() {
             }
         });
     }
+    const clients = { android: 'v2rayNG', clash: 'Clash', windows: 'v2rayN', nodes: '普通节点' };
+    const scanner = el('scanner');
+    let qrRequest = 0;
+    scanner.onclose = () => {
+        qrRequest++;
+        el('qrImage').removeAttribute('src');
+        el('qrClients').replaceChildren();
+    };
+    el('qrClose').onclick = () => scanner.close();
+    window.addEventListener('pagehide', () => scanner.close());
+    function showScanner(item) {
+        const keys = Object.keys(clients).filter(key => item.links[key] && (key === 'clash' || item.mobile !== 'unsupported'));
+        const image = el('qrImage');
+        const status = el('qrStatus');
+        const tabs = el('qrClients');
+        async function select(key) {
+            const request = ++qrRequest;
+            for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab.value === key));
+            image.hidden = true;
+            image.removeAttribute('src');
+            status.textContent = '正在生成二维码…';
+            try {
+                const data = await api('qr', { id: item.id, format: key });
+                if (request !== qrRequest || !scanner.open) return;
+                image.alt = item.name + ' · ' + clients[key] + ' 订阅二维码';
+                image.src = data.image;
+                image.hidden = false;
+                status.textContent = '请用' + (key === 'nodes' ? '客户端' : ' ' + clients[key] + ' ') + '扫码导入订阅';
+            } catch (error) {
+                if (request === qrRequest) status.textContent = error.message;
+            }
+        }
+        el('qrTitle').textContent = item.name;
+        tabs.replaceChildren(...keys.map(key => {
+            const tab = button(clients[key], () => select(key));
+            tab.value = key;
+            return tab;
+        }));
+        scanner.showModal();
+        select(keys[0]);
+    }
     function pickTab(tab) {
         currentTab = tab;
         for (const id of ['users', 'sources']) el(id).setAttribute('aria-pressed', String(id === tab));
@@ -152,7 +193,9 @@ function manageSubscriptions() {
                 row.append(policy);
                 const links = node('div', null, 'links');
                 if (item.enabled) {
-                    for (const [key, text] of Object.entries({ clash: 'Clash', windows: 'v2rayN', android: 'v2rayNG', nodes: '普通节点' })) {
+                    links.append(button('扫码订阅', () => showScanner(item), 'primary'));
+                    for (const key of ['clash', 'windows', 'android', 'nodes']) {
+                        const text = clients[key];
                         if (!item.links[key]) continue;
                         if (key !== 'clash' && item.mobile === 'unsupported') continue;
                         links.append(button('复制 ' + text, () => copy(location.origin + item.links[key], text + ' 链接'), 'soft'));
@@ -276,6 +319,11 @@ dialog::backdrop{background:#0c223a66}label{display:block;margin:15px 0;font-siz
 #affected,#editorMessage,.notice,.error{font-size:14px;overflow-wrap:anywhere}.notice,.error{padding:10px 12px;border-radius:9px;background:var(--soft);color:var(--blue);margin:12px 0}.error,#affected{color:var(--warn)}
 .buttons{margin-top:20px}.buttons #cancel{margin-left:auto}body[aria-busy] button{pointer-events:none;opacity:.65}
 @media(max-width:550px){nav strong{font-size:17px}nav a{padding-left:8px;font-size:13px}nav{gap:8px}#logout{padding:6px}h1{font-size:25px;margin:20px 0 14px}article,dialog,#entry{padding:17px}.bar button,.links button{font-size:13px;padding:9px}.links{gap:6px}.bar span{margin-left:3px}#fields{grid-template-columns:1fr}input,textarea,select{font-size:16px}.buttons{gap:6px}.buttons button{padding:9px 10px}}
+#scanner{width:min(460px,96%);text-align:center}#scanner h2{text-align:left}
+#qrClients{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:18px 0 8px}
+#qrClients button{padding:7px 10px;font-size:14px}#qrClients [aria-pressed=true]{background:#0069a9;color:white;border-color:transparent}
+#qrImage{display:block;width:min(100%,342px);height:auto;margin:auto;image-rendering:pixelated}
+#qrStatus{margin:12px 0;color:var(--ink)}#scanner small{display:block;margin-top:12px;color:var(--sub)}
 </style></head>
 <body><header><nav><strong>Sublink</strong><a href="/">返回转换器</a><button id="logout" hidden>退出来源库</button><button id="signout">退出登录</button></nav></header>
 <main><h1>订阅管理</h1>
@@ -286,6 +334,11 @@ dialog::backdrop{background:#0c223a66}label{display:block;margin:15px 0;font-siz
 <div class="line"><label>已有来源库<input id="key" type="password" autocomplete="off" placeholder="输入管理密钥"></label><button id="open">打开</button></div></section>
 <section id="workspace" hidden><div class="bar"><button id="users">用户订阅<span id="userCount"></span></button><button id="sources">来源管理<span id="sourceCount"></span></button><button id="add" class="primary"></button></div>
 <p id="hint"></p><div id="list"></div></section></main>
+<dialog id="scanner" aria-labelledby="qrTitle">
+<div class="line"><h2 id="qrTitle"></h2><button id="qrClose" type="button">关闭</button></div>
+<div id="qrClients" role="group" aria-label="选择客户端"></div>
+<p id="qrStatus" role="status"></p><img id="qrImage" hidden alt="">
+<small>二维码包含私密订阅地址，请勿公开分享。</small></dialog>
 <dialog id="editor" aria-labelledby="title"><form id="form">
 <h2 id="title"></h2><label><span id="nameLabel"></span><input id="name" required maxlength="64" autocomplete="off"></label>
 <div id="sourceFields"><label>节点或订阅地址<textarea id="input" rows="5" spellcheck="false" autocomplete="off"></textarea></label>

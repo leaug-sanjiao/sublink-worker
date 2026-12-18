@@ -16,6 +16,8 @@ const LINK_FIELDS = [
 
 export const Form = (props) => {
   const { t, lang } = props;
+  const merge = t('smartMerge');
+  const selectClass = 'mt-2 block w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-white';
 
   const translations = {
     processing: t('processing'),
@@ -33,6 +35,8 @@ export const Form = (props) => {
     alreadyShortened: t('alreadyShortened'),
     shortenFailed: t('shortenFailed'),
     shortCodeConflict: t('shortCodeConflict'),
+    shortUrlNotFound: t('shortUrlNotFound'),
+    invalidShortUrl: t('invalidShortUrl'),
     nodeChainsExcluded: t('nodeChainsExcluded'),
     nodeChainsNativeUnavailable: t('nodeChainsNativeUnavailable'),
     nodeChainsRequireFront: t('nodeChainsRequireFront'),
@@ -57,8 +61,51 @@ export const Form = (props) => {
     <div x-data="formData()" x-init="init()" class="max-w-4xl mx-auto">
       <form {...{'x-on:submit.prevent': 'submitForm'}} class="space-y-8">
 
-      {/* Input Section */}
-      <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 transition-all duration-300 hover:shadow-md group">
+      <fieldset class="grid grid-cols-2 gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-xl" x-bind:disabled="loading || shortening">
+        {['normal', 'smart'].map(mode => (
+          <label class="cursor-pointer">
+            <input type="radio" name="merge-mode" value={mode} x-model="mergeMode" class="peer sr-only" />
+            <span class="block rounded-lg px-2 py-3 text-center text-sm font-semibold text-gray-600 dark:text-gray-300 peer-checked:bg-white dark:peer-checked:bg-gray-700 peer-checked:text-primary-600 dark:peer-checked:text-primary-400 peer-checked:shadow-sm peer-focus-visible:ring-2">{merge[mode]}</span>
+          </label>
+        ))}
+      </fieldset>
+
+      <fieldset x-cloak x-show="mergeMode === 'smart'" x-bind:disabled="loading || shortening" class="min-w-0 bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 space-y-5 text-sm text-gray-700 dark:text-gray-300">
+        <TextareaWithActions id="smart-sources" name="smartSources" model="smartInput" rows={4}
+          label={merge.sources} placeholder={merge.placeholder}
+          textareaAttrs={{ 'x-bind:required': "mergeMode === 'smart' && !includeServerExits", autocomplete: 'off', spellcheck: 'false' }} />
+        {props.serverExitsAvailable && (
+          <label class="flex items-center gap-2">
+            <input type="checkbox" x-model="includeServerExits" class="rounded text-primary-600" />
+            {t('serverExits')}
+          </label>
+        )}
+        <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{merge.hint}</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {['mainExit', 'relayMode', 'aiExit', 'googleExit'].map(field => (
+            <label class="font-medium">
+              {merge[field]}
+              <select x-model={field} class={selectClass}>
+                {field === 'relayMode' ? (
+                  <>
+                    <option value="auto">{merge.auto}</option>
+                    <option value="manual">{merge.manual}</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="">{field === 'mainExit' ? merge.first : merge.follow}</option>
+                    {Object.entries(merge.exits).map(([key, name]) => <option value={key}>{name}</option>)}
+                  </>
+                )}
+              </select>
+            </label>
+          ))}
+        </div>
+        <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">{merge.policy}</p>
+        <p role="alert" x-show="mergeError" x-text="mergeError" class="text-sm text-red-600 dark:text-red-400"></p>
+      </fieldset>
+
+      <div x-show="mergeMode === 'normal'" class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 transition-all duration-300 hover:shadow-md group">
         <TextareaWithActions
           id="input"
           name="input"
@@ -71,7 +118,7 @@ export const Form = (props) => {
           model="input"
           rows={5}
           placeholder={t('urlPlaceholder')}
-          textareaAttrs={{ 'x-bind:required': '!includeServerExits && !fixedInput.trim() && !landingInput.trim()' }}
+          textareaAttrs={{ 'x-bind:required': "mergeMode === 'normal' && !includeServerExits && !fixedInput.trim() && !landingInput.trim()" }}
           labelActionsWrapperClass="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
           labelActions={[
             {
@@ -101,16 +148,17 @@ export const Form = (props) => {
             }
           ]}
         />
+        <p role="alert" x-show="sourceError" x-text="sourceError" class="mt-2 text-sm text-red-600 dark:text-red-400"></p>
       </div>
 
       {props.serverExitsAvailable && (
-        <label class="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-300">
+        <label x-show="mergeMode === 'normal'" class="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-300">
           <input type="checkbox" x-model="includeServerExits" class="mt-1 rounded text-primary-600" />
           <span><span class="font-medium">{t('serverExits')}</span><span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{t('serverExitsHint')}</span></span>
         </label>
       )}
 
-      <details class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
+      <details x-show="mergeMode === 'normal'" class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
         <summary class="font-semibold text-gray-900 dark:text-white cursor-pointer">{t('nodeCombinations')}</summary>
         <p class="mt-3 text-sm text-gray-500 dark:text-gray-400">{t('nodeCombinationsHint')}</p>
         <div class="mt-4 space-y-4">
@@ -169,7 +217,7 @@ export const Form = (props) => {
 
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
     {UNIFIED_RULES.map((rule) => (
-      <label class="flex items-center p-3 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50 cursor-pointer transition-colors group">
+      <label x-show={['AI Services', 'Google'].includes(rule.name) ? "mergeMode === 'normal'" : 'true'} class="flex items-center p-3 rounded-lg border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/50 cursor-pointer transition-colors group">
         <input
           type="checkbox"
           value={rule.name}
@@ -197,7 +245,7 @@ export const Form = (props) => {
             </h3>
             
             <div class="space-y-4">
-              <label class="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-700/30 hover:bg-gray-100 dark:hover:bg-gray-700/50 transition-colors cursor-pointer">
+              <label x-show="mergeMode === 'normal'" class="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-700/30 hover:bg-gray-100 dark:hover:bg-gray-700/50 transition-colors cursor-pointer">
                 <span class="font-medium text-gray-700 dark:text-gray-300">{t('groupByCountry')}</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" x-model="groupByCountry" class="sr-only peer" />
@@ -205,7 +253,7 @@ export const Form = (props) => {
                 </div>
               </label>
 
-              <label class="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-700/30 hover:bg-gray-100 dark:hover:bg-gray-700/50 transition-colors cursor-pointer">
+              <label x-show="mergeMode === 'normal'" class="flex items-center justify-between p-3 rounded-lg bg-gray-50 dark:bg-gray-700/30 hover:bg-gray-100 dark:hover:bg-gray-700/50 transition-colors cursor-pointer">
                 <span class="font-medium text-gray-700 dark:text-gray-300">{t('includeAutoSelect')}</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" x-model="includeAutoSelect" class="sr-only peer" />
@@ -246,7 +294,7 @@ export const Form = (props) => {
           </div>
 
   {/* Subconverter External Config */}
-  <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
+  <div x-show="mergeMode === 'normal'" class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
     <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2 mb-2">
       <i class="fas fa-file-export text-gray-400"></i>
       {t('subconverterConfigTitle')}
@@ -269,7 +317,7 @@ export const Form = (props) => {
   </div>
 
   {/* Base Config */ }
-  <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
+  <div x-show="mergeMode === 'normal'" class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6">
             <div class="flex items-center justify-between mb-4">
               <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
                 <i class="fas fa-file-code text-gray-400"></i>
@@ -353,7 +401,7 @@ export const Form = (props) => {
           <button 
             type="submit" 
             class="flex-1 py-3.5 px-6 bg-gradient-to-r from-primary-600 to-primary-500 hover:from-primary-700 hover:to-primary-600 text-white rounded-xl font-bold shadow-lg shadow-primary-500/30 hover:shadow-primary-500/40 transform hover:-translate-y-0.5 transition-all duration-200 flex items-center justify-center gap-2"
-            x-bind:disabled="loading"
+            x-bind:disabled="loading || shortening || (mergeMode === 'normal' && (parsingUrl || !!sourceError))"
           >
             <i class="fas fa-sync-alt" x-bind:class="loading ? 'fa-spinner fa-spin' : 'fa-sync-alt'"></i>
             <span x-text="loading ? processingText : convertText">{t('convert')}</span>
@@ -362,6 +410,7 @@ export const Form = (props) => {
   <button
     type="button" 
             x-on:click="clearAll()"
+            x-bind:disabled="loading || shortening"
 class="px-6 py-3.5 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 rounded-xl font-semibold hover:bg-gray-50 dark:hover:bg-gray-700 transition-all duration-200 flex items-center justify-center gap-2 shadow-sm"
   >
   <i class="fas fa-trash-alt"></i>
@@ -371,7 +420,7 @@ class="px-6 py-3.5 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 bo
       </form>
 
   {/* Results Section */ }
-  <div x-cloak x-show="generatedLinks" x-data="{ copied: null }" {...{'x-transition:enter': 'transition ease-out duration-500', 'x-transition:enter-start': 'opacity-0 transform translate-y-8', 'x-transition:enter-end': 'opacity-100 transform translate-y-0'}} class="mt-12">
+  <div id="subscription-results" x-cloak x-show="generatedLinks" x-data="{ copied: null }" {...{'x-transition:enter': 'transition ease-out duration-500', 'x-transition:enter-start': 'opacity-0 transform translate-y-8', 'x-transition:enter-end': 'opacity-100 transform translate-y-0'}} class="mt-12">
     <div class="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-200 dark:border-gray-700 p-6 mb-8 transition-all duration-300 hover:shadow-md">
       <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
         <h2 class="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
@@ -383,6 +432,15 @@ class="px-6 py-3.5 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-300 bo
       </div>
 
       <div class="mt-6 space-y-4">
+        <div x-show="mergeSummary" class="divide-y divide-gray-200 dark:divide-gray-700 text-sm text-gray-700 dark:text-gray-300" aria-live="polite">
+          {Object.entries(merge.exits).map(([key, name]) => (
+            <div x-show={`mergeSummary?.counts?.${key}`} class="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-2">
+              <span class="font-medium">{name} <strong class="text-primary-600 dark:text-primary-400" x-text={`mergeSummary?.counts?.${key}`}></strong></span>
+              <span class="text-gray-500 dark:text-gray-400" x-text={`mergeSummary?.relays?.${key}?.join(' / ')`}></span>
+            </div>
+          ))}
+          <p class="py-2 text-xs" x-show="mergeSummary?.duplicates">{merge.removed} <strong x-text="mergeSummary?.duplicates"></strong></p>
+        </div>
         <p x-show="combinationWarning" x-text="combinationWarning" class="text-sm text-amber-700 dark:text-amber-300"></p>
         {LINK_FIELDS.map((field) => (
           <div class="relative group" key={field.key} x-show={`generatedLinks?.${field.key}`}>

@@ -21,7 +21,8 @@ export class ShortLinkService {
         const previous = new URLSearchParams(existing || '');
         const next = new URLSearchParams(queryString);
         if (existing !== null && existing !== undefined
-            && ['config', 'fixedNodes', 'landingNodes'].some(key => (previous.get(key) || '') !== (next.get(key) || ''))) {
+            && (['config', 'fixedNodes', 'landingNodes', 'smart_merge'].some(key => (previous.get(key) || '') !== (next.get(key) || ''))
+                || (next.get('smart_merge') === 'true' && previous.get('server_exits') !== next.get('server_exits')))) {
             throw new ServiceError('This short code belongs to another subscription. Use a different short code.', 409);
         }
         const ttl = this.options.shortLinkTtlSeconds;

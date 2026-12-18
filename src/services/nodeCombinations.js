@@ -6,7 +6,7 @@ const FRONT_GROUP = '前置线路';
 const ORIGINAL_GROUP = '原订阅节点';
 const LANDING_GROUP = '自由组合 · 落地出口';
 
-function accountKey(node) {
+export function accountKey(node) {
     return JSON.stringify([node.type, node.server?.toLowerCase(), node.server_port,
         node.uuid, node.username, node.password, node.method]);
 }
@@ -18,7 +18,7 @@ function identityKey(node) {
     ]);
 }
 
-async function parseNodes(input, prefix, userAgent) {
+export async function parseNodes(input, prefix, userAgent) {
     if (!input?.trim()) return { nodes: [] };
     const parser = new BaseConfigBuilder(input, {}, 'zh-CN', userAgent, false, false);
     const parsed = await parser.parseCustomItems();

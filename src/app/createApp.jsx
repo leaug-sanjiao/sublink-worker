@@ -15,6 +15,7 @@ import { APP_NAME, APP_SUBTITLE } from '../constants.js';
 import { ShortLinkService } from '../services/shortLinkService.js';
 import { ConfigStorageService } from '../services/configStorageService.js';
 import { resolveNodeCombinations } from '../services/nodeCombinations.js';
+import { buildSmartClash } from '../services/smartMerge.js';
 import { generateV2rayNSubscription } from '../builders/v2rayNSubscription.js';
 import { ServiceError, MissingDependencyError, InvalidConfigError } from '../services/errors.js';
 import { normalizeRuntime } from '../runtime/runtimeConfig.js';
@@ -36,6 +37,13 @@ export function createApp(bindings = {}) {
         const lang = c.req.query('lang') || acceptLanguage?.split(',')[0] || 'zh-CN';
         c.set('lang', lang);
         c.set('t', createTranslator(lang));
+        if (parseBooleanFlag(c.req.query('smart_merge'))) {
+            if (new URL(c.req.url).pathname !== '/clash' || hasExplicitCombinationInputs(c)
+                || parseBooleanFlag(c.req.query('chainFixedExits')) || c.req.query('configId')) {
+                return c.text('Smart merge requires a standalone Clash request', 400);
+            }
+            c.set('smartMerge', true);
+        }
         if (parseBooleanFlag(c.req.query('server_exits'))) {
             try {
                 const code = runtime.config.defaultFixedExitsCode;
@@ -170,7 +178,9 @@ export function createApp(bindings = {}) {
                 return c.text('Missing config parameter', 400);
             }
 
-            const selectedRules = parseSelectedRules(c.req.query('selectedRules') || (c.get('serverExitsInput') ? 'balanced' : undefined));
+            const smart = c.get('smartMerge');
+            const rules = parseSelectedRules(c.req.query('selectedRules') || (smart || c.get('serverExitsInput') ? 'balanced' : undefined));
+            const selectedRules = smart ? [...new Set([...rules, 'AI Services', 'Google'])] : rules;
             const customRules = parseJsonArray(c.req.query('customRules'));
             const ua = c.req.query('ua') || getRequestHeader(c.req, 'User-Agent') || DEFAULT_USER_AGENT;
             const groupByCountry = !hasCombinationInputs(c) && parseBooleanFlag(c.req.query('group_by_country'));
@@ -200,7 +210,8 @@ export function createApp(bindings = {}) {
                 externalUiDownloadUrl,
                 includeAutoSelect
             );
-            await buildClientConfig(builder, c);
+            if (smart) await buildSmartClash(builder, c, services);
+            else await buildClientConfig(builder, c);
             const userinfo = builder.getSubscriptionUserinfo();
             const headers = { 'Content-Type': 'text/yaml; charset=utf-8' };
             if (userinfo) {
@@ -208,6 +219,9 @@ export function createApp(bindings = {}) {
             }
             return c.text(builder.formatConfig(), 200, headers);
         } catch (error) {
+            if (c.get('smartMerge') && !(error instanceof InvalidConfigError)) {
+                return c.text('无法读取合并来源，请检查订阅或节点格式。', 400);
+            }
             return handleError(c, error, runtime.logger);
         }
     });
@@ -372,10 +386,12 @@ export function createApp(bindings = {}) {
         }
     });
 
-    app.get('/shorten-v2', async (c) => {
+    const shorten = async (c) => {
         try {
-            const url = c.req.query('url');
-            if (!url) {
+            const { url, shortCode } = c.req.method === 'POST'
+                ? (await c.req.json().catch(() => null)) ?? {}
+                : c.req.query();
+            if (!url || typeof url !== 'string' || (shortCode != null && typeof shortCode !== 'string')) {
                 return c.text('Missing URL parameter', 400);
             }
             let parsedUrl;
@@ -387,12 +403,14 @@ export function createApp(bindings = {}) {
             const queryString = parsedUrl.search;
 
             const shortLinks = requireShortLinkService(services.shortLinks);
-            const code = await shortLinks.createShortLink(queryString, c.req.query('shortCode'));
+            const code = await shortLinks.createShortLink(queryString, shortCode);
             return c.text(code);
         } catch (error) {
             return handleError(c, error, runtime.logger);
         }
-    });
+    };
+    app.get('/shorten-v2', shorten);
+    app.post('/shorten-v2', shorten);
 
     const shortLinkHandler = (prefix) => async (c) => {
         try {
@@ -615,7 +633,7 @@ function getRequestHeader(request, name) {
 }
 
 function hasCombinationInputs(c) {
-    return !!c.get('serverExitsInput') || hasExplicitCombinationInputs(c);
+    return !!c.get('smartMerge') || !!c.get('serverExitsInput') || hasExplicitCombinationInputs(c);
 }
 
 function hasExplicitCombinationInputs(c) {

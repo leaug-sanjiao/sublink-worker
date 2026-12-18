@@ -71,6 +71,15 @@ export const formLogicFn = (t) => {
 
         return {
             input: '',
+            mergeMode: 'normal',
+            smartInput: '',
+            mainExit: '',
+            aiExit: '',
+            googleExit: '',
+            relayMode: 'auto',
+            mergeSummary: null,
+            mergeError: '',
+            sourceError: '',
             fixedInput: '',
             includeServerExits: false,
             landingInput: '',
@@ -169,6 +178,16 @@ export const formLogicFn = (t) => {
                     localStorage.setItem('inputTextarea', val);
                     this.handleInputChange(val);
                 });
+                this.$watch('mergeMode', () => {
+                    clearTimeout(this.parseDebounceTimer);
+                    this.resetResults();
+                    if (this.mergeMode === 'normal') this.handleInputChange(this.input);
+                });
+                for (const field of ['smartInput', 'includeServerExits', 'mainExit', 'aiExit', 'googleExit', 'relayMode', 'selectedRules']) {
+                    this.$watch(field, () => {
+                        if (this.mergeMode === 'smart') this.resetResults();
+                    });
+                }
                 this.$watch('showAdvanced', val => localStorage.setItem('advancedToggle', val));
                 this.$watch('chainEnabled', val => localStorage.setItem('nodeChainsEnabled', val));
                 this.$watch('includeServerExits', val => localStorage.setItem('includeServerExits', val));
@@ -355,6 +374,9 @@ export const formLogicFn = (t) => {
             clearAll() {
                 if (confirm(window.APP_TRANSLATIONS.confirmClearAll)) {
                     this.input = '';
+                    this.smartInput = '';
+                    this.mainExit = this.aiExit = this.googleExit = '';
+                    this.relayMode = 'auto';
                     this.fixedInput = '';
                     this.landingInput = '';
                     this.generatedLinks = null;
@@ -410,13 +432,54 @@ export const formLogicFn = (t) => {
                 }
             },
 
-            async submitForm() {
-                this.loading = true;
+            resetResults() {
                 this.generatedLinks = null;
-                this.shortenedLinks = null; // Reset shortened links when generating new links
+                this.shortenedLinks = null;
                 this.combinationWarning = '';
+                this.mergeSummary = null;
+                this.mergeError = '';
+            },
+
+            async mergeClash(params) {
+                const sources = this.smartInput.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+                    try {
+                        const url = new URL(line);
+                        if (url.origin === location.origin && /^\/c\/[\w-]+$/.test(url.pathname)) {
+                            return url.origin + url.pathname;
+                        }
+                    } catch { /* The server validates node syntax. */ }
+                    return line;
+                });
+                params.set('config', sources.join('\n'));
+                params.set('smart_merge', 'true');
+                params.set('relay_mode', this.relayMode);
+                if (this.mainExit) params.set('main_exit', this.mainExit);
+                if (this.aiExit) params.set('ai_exit', this.aiExit);
+                if (this.googleExit) params.set('google_exit', this.googleExit);
+                params.set('lang', window.APP_LANG);
+                const clash = this.withAccessToken(location.origin + '/clash?' + params.toString());
+                const result = await fetch(clash);
+                if (!result.ok || !result.headers.has('X-Smart-Merge')) {
+                    const detail = result.status === 400 ? await result.text() : '';
+                    this.mergeError = detail || window.APP_TRANSLATIONS.nodeCombinationsInvalid;
+                    return;
+                }
+                this.mergeSummary = JSON.parse(decodeURIComponent(result.headers.get('X-Smart-Merge')));
+                this.generatedLinks = { clash };
+            },
+
+            async submitForm() {
+                if (this.mergeMode === 'normal' && this.isSubscriptionUrl(this.input.trim())) {
+                    if (this.parsingUrl) return;
+                    clearTimeout(this.parseDebounceTimer);
+                    await this.tryParseSubscriptionUrl(this.input.trim());
+                    if (this.sourceError || this.isSubscriptionUrl(this.input.trim())) return;
+                }
+                this.loading = true;
+                this.resetResults();
+                const smart = this.mergeMode === 'smart';
                 try {
-                    if (this.landingInput.trim() && this.chainEnabled && !this.includeServerExits && !this.input.trim()) {
+                    if (!smart && this.landingInput.trim() && this.chainEnabled && !this.includeServerExits && !this.input.trim()) {
                         alert(window.APP_TRANSLATIONS.nodeChainsRequireFront);
                         return;
                     }
@@ -429,23 +492,30 @@ export const formLogicFn = (t) => {
                     // Construct URLs
                     const origin = window.location.origin;
                     const params = new URLSearchParams();
-                    params.append('config', this.input);
-                    const explicitCombinations = !!(this.fixedInput.trim() || this.landingInput.trim());
+                    if (!smart) params.append('config', this.input);
+                    const explicitCombinations = !smart && !!(this.fixedInput.trim() || this.landingInput.trim());
                     const combinations = this.includeServerExits || explicitCombinations;
                     if (this.includeServerExits) params.append('server_exits', 'true');
-                    if (this.includeServerExits && this.chainEnabled && !this.landingInput.trim()) params.append('chainFixedExits', 'true');
-                    if (this.fixedInput.trim()) params.append('fixedNodes', this.fixedInput);
-                    if (this.landingInput.trim()) params.append('landingNodes', this.landingInput);
-                    if (this.landingInput.trim() && this.chainEnabled) params.append('chain', 'true');
+                    if (!smart) {
+                        if (this.includeServerExits && this.chainEnabled && !this.landingInput.trim()) params.append('chainFixedExits', 'true');
+                        if (this.fixedInput.trim()) params.append('fixedNodes', this.fixedInput);
+                        if (this.landingInput.trim()) params.append('landingNodes', this.landingInput);
+                        if (this.landingInput.trim() && this.chainEnabled) params.append('chain', 'true');
+                    }
                     params.append('ua', this.customUA);
                     params.append('selectedRules', JSON.stringify(this.selectedRules));
                     params.append('customRules', JSON.stringify(customRules));
 
-                    if (!combinations && this.groupByCountry) params.append('group_by_country', 'true');
-                    if (combinations || !this.includeAutoSelect) params.append('include_auto_select', 'false');
+                    if (!smart && !combinations && this.groupByCountry) params.append('group_by_country', 'true');
+                    if (smart || combinations || !this.includeAutoSelect) params.append('include_auto_select', 'false');
                     if (this.enableClashUI) params.append('enable_clash_ui', 'true');
                     if (this.externalController) params.append('external_controller', this.externalController);
                     if (this.externalUiDownloadUrl) params.append('external_ui_download_url', this.externalUiDownloadUrl);
+                    if (smart) {
+                        await this.mergeClash(params);
+                        if (this.generatedLinks) this.$nextTick(() => document.getElementById('subscription-results')?.scrollIntoView({ behavior: 'smooth' }));
+                        return;
+                    }
 
                     // Add configId if present in URL
                     const urlParams = new URLSearchParams(window.location.search);
@@ -495,6 +565,10 @@ export const formLogicFn = (t) => {
                     }, 100);
 
                 } catch (error) {
+                    if (smart) {
+                        this.mergeError = window.APP_TRANSLATIONS.errorGeneratingLinks;
+                        return;
+                    }
                     console.error('Error generating links:', error);
                     alert(window.APP_TRANSLATIONS.errorGeneratingLinks);
                 } finally {
@@ -527,15 +601,11 @@ export const formLogicFn = (t) => {
                         try {
                             const storedUrl = new URL(url);
                             storedUrl.searchParams.delete('token');
-                            let apiUrl = `${origin}/shorten-v2?url=${encodeURIComponent(storedUrl.toString())}`;
-
-                            // For the first request, either use custom code or let backend generate
-                            // For subsequent requests, use the code from first request
-                            if (shortCode) {
-                                apiUrl += `&shortCode=${encodeURIComponent(shortCode)}`;
-                            }
-
-                            const response = await fetch(apiUrl);
+                            const response = await fetch(`${origin}/shorten-v2`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ url: storedUrl.toString(), shortCode: shortCode || undefined })
+                            });
                             if (!response.ok) {
                                 const error = new Error(`Failed to shorten ${type} link`);
                                 error.status = response.status;
@@ -579,13 +649,15 @@ export const formLogicFn = (t) => {
 
             // Handle input change with debounce
             handleInputChange(val) {
+                this.sourceError = '';
+                this.resetResults();
                 // Clear previous timer
                 if (this.parseDebounceTimer) {
                     clearTimeout(this.parseDebounceTimer);
                 }
 
                 // If input is empty, don't try to parse
-                if (!val || !val.trim()) {
+                if (this.mergeMode === 'smart' || !val || !val.trim()) {
                     return;
                 }
 
@@ -604,6 +676,7 @@ export const formLogicFn = (t) => {
 
                 try {
                     const url = new URL(text);
+                    if (url.origin !== location.origin) return false;
                     // Check if it matches our short link pattern: /[bcxsn]/[code]
                     const pathMatch = url.pathname.match(/^\/([bcxsn])\/([a-zA-Z0-9_-]+)$/);
                     if (pathMatch) {
@@ -643,22 +716,22 @@ export const formLogicFn = (t) => {
 
                     if (shortMatch) {
                         // It's a short link, resolve it first
-                        const response = await fetch(`/resolve?url=${encodeURIComponent(text)}`);
+                        const source = urlToParse.origin + urlToParse.pathname;
+                        const response = await fetch(`/resolve?url=${encodeURIComponent(source)}`);
                         if (!response.ok) {
-                            console.warn('Failed to resolve short URL');
-                            return;
+                            throw new Error(response.status === 404 ? 'missing' : 'invalid');
                         }
 
                         const data = await response.json();
                         if (!data.originalUrl) {
-                            console.warn('No original URL returned');
-                            return;
+                            throw new Error('invalid');
                         }
 
                         urlToParse = new URL(data.originalUrl);
                     }
 
                     // Now parse the full URL and populate form
+                    if (this.mergeMode === 'smart' || this.input.trim() !== text) return;
                     this.populateFormFromUrl(urlToParse);
 
                     // Show a success message
@@ -666,7 +739,11 @@ export const formLogicFn = (t) => {
                     console.log(message);
 
                 } catch (error) {
-                    console.error('Error parsing subscription URL:', error);
+                    if (this.input.trim() === text) {
+                        this.sourceError = error.message === 'missing'
+                            ? window.APP_TRANSLATIONS.shortUrlNotFound
+                            : window.APP_TRANSLATIONS.invalidShortUrl;
+                    }
                 } finally {
                     this.parsingUrl = false;
                 }
@@ -678,12 +755,18 @@ export const formLogicFn = (t) => {
 
                 // Extract config (the original subscription URLs)
                 const config = params.get('config');
-                if (config) {
-                    this.input = config;
-                }
+                this.mergeMode = params.get('smart_merge') === 'true' ? 'smart' : 'normal';
+                if (this.mergeMode === 'smart') {
+                    this.smartInput = config || '';
+                    this.mainExit = params.get('main_exit') || '';
+                    this.aiExit = params.get('ai_exit') || '';
+                    this.googleExit = params.get('google_exit') || '';
+                    this.relayMode = params.get('relay_mode') === 'manual' ? 'manual' : 'auto';
+                    this.input = '';
+                } else this.input = config || '';
                 this.fixedInput = params.get('fixedNodes') || '';
                 this.landingInput = params.get('landingNodes') || '';
-                if (params.has('server_exits')) this.includeServerExits = params.get('server_exits') === 'true';
+                this.includeServerExits = params.get('server_exits') === 'true';
                 if (params.has('chainFixedExits')) this.chainEnabled = params.get('chainFixedExits') === 'true';
                 else this.chainEnabled = params.get('chain') === 'true';
 
@@ -738,10 +821,8 @@ export const formLogicFn = (t) => {
                 }
 
                 const configId = params.get('configId');
-                if (configId) {
-                    this.currentConfigId = configId;
-                    this.updateConfigIdInUrl(configId);
-                }
+                this.currentConfigId = configId || '';
+                this.updateConfigIdInUrl(this.currentConfigId);
 
                 // Expand advanced options if any advanced settings are present
                 if (selectedRules || customRules || this.groupByCountry || this.enableClashUI ||

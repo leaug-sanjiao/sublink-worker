@@ -30,6 +30,7 @@ export const translations = {
     nodeCombinations: '固定出口与链式组合（可选）',
     nodeCombinationsHint: '上方填写要合并的订阅或前置节点；下方加入直用的固定出口和独立落地。普通转换可留空。',
     serverExits: '订阅自动附带中转出口',
+    androidLink: '安卓 v2rayNG 订阅',
     smartMerge: {
       normal: '普通转换', smart: '智能合并 · Clash', sources: '合并订阅与中转线路',
       placeholder: '每行一个来源，可同时粘贴本站融合订阅短链、DMIT 的 VLESS 链接或外部订阅',
@@ -219,6 +220,7 @@ export const translations = {
     nodeCombinations: 'Fixed exits and proxy chains (optional)',
     nodeCombinationsHint: 'Use the main input for merged subscriptions or front nodes, then add ready-to-use exits and standalone landing nodes below.',
     serverExits: 'Include server exit choices automatically',
+    androidLink: 'v2rayNG for Android',
     smartMerge: {
       normal: 'Convert', smart: 'Smart merge · Clash', sources: 'Merge subscriptions and relays',
       placeholder: 'One source per line. Paste a local Clash short link, a DMIT VLESS link or a remote subscription.',
@@ -401,6 +403,7 @@ export const translations = {
     nodeCombinations: 'خروجی‌های ثابت و زنجیره پروکسی (اختیاری)',
     nodeCombinationsHint: 'اشتراک‌ها یا نودهای ورودی را بالا و خروجی‌های ثابت و نودهای نهایی را پایین وارد کنید.',
     serverExits: 'افزودن خودکار خروجی‌های سرور',
+    androidLink: 'v2rayNG Android',
     smartMerge: {
       normal: 'تبدیل', smart: 'ادغام هوشمند · Clash', sources: 'اشتراک‌ها و مسیرها',
       placeholder: 'هر خط یک لینک کوتاه محلی Clash، لینک DMIT VLESS یا اشتراک خارجی',
@@ -583,6 +586,7 @@ export const translations = {
     nodeCombinations: 'Фиксированные выходы и цепочки (необязательно)',
     nodeCombinationsHint: 'Выше укажите подписки или входные узлы, ниже добавьте готовые выходы и отдельные конечные узлы.',
     serverExits: 'Автоматически добавлять выходы сервера',
+    androidLink: 'v2rayNG Android',
     smartMerge: {
       normal: 'Конвертация', smart: 'Умное объединение · Clash', sources: 'Подписки и маршруты',
       placeholder: 'По одной ссылке в строке. Короткая ссылка Clash этого сайта, DMIT VLESS или внешняя подписка.',

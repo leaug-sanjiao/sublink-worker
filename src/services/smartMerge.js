@@ -26,17 +26,22 @@ function relayLabel(tag) {
         || tag.match(/^DMIT-(?:AI|Direct)(?:-IPv[46])?$/)?.[0];
 }
 
-async function readSources(input, defaults, origin, services, ua) {
+async function readSources(input, defaults, origin, services, ua, sources) {
     const records = new Map();
     let duplicates = 0;
     let userinfo;
+    let assignedRole;
+    const googleRules = new Set();
     function add(node, trusted) {
         if (!node?.server || !Number.isInteger(node.server_port) || node.server_port < 1 || node.server_port > 65535
             || node.detour || (node.type === 'vless' && !node.uuid)) {
             throw new InvalidConfigError('请使用独立节点，已串联的节点不能再次合并。');
         }
+        if (/^(localhost\.?|127\..*|::1|0\.0\.0\.0)$/i.test(node.server)) {
+            throw new InvalidConfigError('节点地址指向本机，请换成服务器的公网地址。');
+        }
         const key = accountKey(node);
-        const role = trusted ? exitOf(node) : 'other';
+        const role = assignedRole || (trusted ? exitOf(node) : 'other');
         const previous = records.get(key);
         if (previous) {
             duplicates++;
@@ -72,43 +77,52 @@ async function readSources(input, defaults, origin, services, ua) {
     }
 
     if (defaults) await parse(defaults, true);
-    const lines = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    for (const [index, line] of lines.entries()) {
+    async function readLine(line, index, depth = 0) {
         let url;
         try { url = new URL(line); } catch { /* Individual proxy links can have non-URL syntax. */ }
         if (url?.origin !== origin) {
             await parse(line, line.startsWith('vless://'), index + 1);
-            continue;
+            return;
         }
 
         // Read the template as well as config: a fusion short link may store just one seed URI.
-        const code = url.pathname.match(/^\/c\/([\w-]+)$/)?.[1];
+        const code = url.pathname.match(/^\/[cxngb]\/([\w.-]+)$/)?.[1];
         const invalid = () => new InvalidConfigError('第 ' + (index + 1) + ' 行需要有效的本站 Clash 原始订阅或融合模板短链。');
-        if (!code) throw invalid();
+        if (!code || depth > 1) throw invalid();
         const stored = await services.shortLinks?.resolveShortCode(code);
         if (!stored) throw new InvalidConfigError('第 ' + (index + 1) + ' 行的本站短链已失效或不存在，请更换来源。');
         const params = new URLSearchParams(stored);
         const id = params.get('configId');
         const source = params.get('config') || '';
-        if (['smart_merge', 'chain', 'chainFixedExits', 'server_exits'].some(key => params.get(key) === 'true')
-            || params.get('fixedNodes') || params.get('landingNodes') || (!id && !source.trim())) throw invalid();
+        if (params.get('chain') === 'true' || params.get('fixedNodes') || params.get('landingNodes')) throw invalid();
+        if (params.get('server_exits') === 'true') {
+            const fixed = await services.defaultExits();
+            await parse(fixed, true, index + 1);
+        } else if (!id && !source.trim()) throw invalid();
         if (id) {
             const config = id.startsWith('clash_') && await services.configStorage?.getConfigById(id);
             if (!config?.proxies?.length || Object.keys(config['proxy-providers'] || {}).length) throw invalid();
             for (const proxy of config.proxies) add(convertYamlProxyToObject(proxy), true);
+            for (const rule of config.rules || []) {
+                if (/^DOMAIN(?:-SUFFIX)?,[\w.-]+,Google AI 出口$/.test(rule)) googleRules.add(rule);
+            }
         }
         for (const item of source.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
-            if (!item.startsWith('vless://')) throw invalid();
-            await parse(item, true, index + 1);
+            await readLine(item, index, depth + 1);
         }
     }
+    for (const source of sources || [{ input }]) {
+        assignedRole = source.role || '';
+        const lines = source.input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        for (const [index, line] of lines.entries()) await readLine(line, index);
+    }
     if (!records.size) throw new InvalidConfigError('请添加订阅或启用站点中转出口。');
-    return { records, duplicates, userinfo };
+    return { records, duplicates, userinfo, googleRules };
 }
 
-export async function buildSmartClash(builder, c, services) {
-    const { records, duplicates, userinfo } = await readSources(
-        builder.inputString, c.get('serverExitsInput'), new URL(c.req.url).origin, services, builder.userAgent
+export async function buildSmartClash(builder, c, services, sources, plan) {
+    const { records, duplicates, userinfo, googleRules } = await readSources(
+        builder.inputString, c.get('serverExitsInput'), new URL(c.req.url).origin, services, builder.userAgent, sources
     );
     builder.subscriptionUserinfo = userinfo;
     const members = new Map(Object.keys(exits).map(key => [key, []]));
@@ -138,18 +152,28 @@ export async function buildSmartClash(builder, c, services) {
         if (lines.length > 1 && key !== 'other') {
             const auto = name + ' · 自动';
             groups.push({ name: auto, type: 'url-test', proxies: lines, url: 'https://www.gstatic.com/generate_204', interval: 300 });
-            if (c.req.query('relay_mode') === 'manual') selector.proxies.push(auto);
+            if (!plan && c.req.query('relay_mode') === 'manual') selector.proxies.push(auto);
             else selector.proxies.unshift(auto);
         }
     }
 
     const selected = param => {
-        const key = c.req.query(param);
+        const key = plan ? plan[param] : c.req.query(param);
         if (!key) return null;
         if (!Object.hasOwn(counts, key)) throw new InvalidConfigError('所选出口缺少对应中转。当前可选出口为' + choices.join('、') + '。');
         return exits[key];
     };
     const main = builder.t('outboundNames.Node Select');
+    const gemini = selected('gemini_exit');
+    if (gemini || googleRules.size) {
+        const destination = gemini || (counts.webshare ? exits.webshare : main);
+        const options = [main, ...choices];
+        groups.push({ name: 'Google AI 出口', type: 'select', proxies: [destination, ...options.filter(n => n !== destination)] });
+        for (const host of ['gemini.google.com', 'aistudio.google.com', 'generativelanguage.googleapis.com',
+            'geminiweb-pa.clients6.google.com', 'robinfrontend-pa.googleapis.com', 'ai.google.dev']) {
+            googleRules.add('DOMAIN-SUFFIX,' + host + ',Google AI 出口');
+        }
+    }
     const preferences = new Map([
         [main, selected('main_exit')],
         [builder.t('outboundNames.AI Services'), selected('ai_exit')],
@@ -168,4 +192,5 @@ export async function buildSmartClash(builder, c, services) {
     }
     selectors.splice(1, 0, ...groups);
     c.header('X-Smart-Merge', encodeURIComponent(JSON.stringify({ counts, duplicates, relays })));
+    return [...googleRules];
 }

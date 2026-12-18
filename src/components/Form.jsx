@@ -7,6 +7,7 @@ import { ValidatedTextarea } from './ValidatedTextarea.jsx';
 import { formLogicFn } from './formLogic.js';
 
 const LINK_FIELDS = [
+  { key: 'android', labelKey: 'androidLink' },
   { key: 'xray', labelKey: 'xrayLink' },
   { key: 'v2rayn', labelKey: 'v2raynCombinationLink' },
   { key: 'singbox', labelKey: 'singboxLink' },

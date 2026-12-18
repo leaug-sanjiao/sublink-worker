@@ -1,5 +1,6 @@
 import { createApp } from './app/createApp.jsx';
 import { createCloudflareRuntime } from './runtime/cloudflare.js';
+import { isFeedRequest } from './services/library.js';
 
 let honoApp;
 const AUTH_COOKIE = 'sublink_auth';
@@ -75,7 +76,8 @@ export default {
     const url = new URL(request.url);
     const queryToken = url.searchParams.get('token');
 
-    if (!sameToken(presentedToken(request, url), expectedToken)) {
+    const authorized = sameToken(presentedToken(request, url), expectedToken);
+    if (!authorized && !isFeedRequest(request)) {
       return errorResponse('Unauthorized', 401);
     }
 
@@ -99,7 +101,7 @@ export default {
       });
     }
 
-    if (queryToken) {
+    if (authorized && queryToken) {
       url.searchParams.delete('token');
       request = new Request(url.toString(), request);
     }
@@ -108,7 +110,7 @@ export default {
     const headers = new Headers(response.headers);
     headers.set('Cache-Control', 'no-store');
 
-    if (queryToken) {
+    if (authorized && queryToken) {
       headers.append('Set-Cookie', authCookie(expectedToken));
 
       const location = headers.get('Location');

@@ -466,6 +466,13 @@ export const formLogicFn = (t) => {
                 }
                 this.mergeSummary = JSON.parse(decodeURIComponent(result.headers.get('X-Smart-Merge')));
                 this.generatedLinks = { clash };
+                const android = this.withAccessToken(location.origin + '/android?' + params.toString());
+                const phone = await fetch(android).catch(() => null);
+                if (phone?.ok && phone.headers.has('X-Mobile-Mode')) {
+                    this.generatedLinks.android = android;
+                    this.generatedLinks.xray = this.withAccessToken(location.origin + '/xray?' + params.toString());
+                    if (phone.headers.get('X-Mobile-Mode') === 'nodes') this.combinationWarning = '手机端仅提供 ' + phone.headers.get('X-Mobile-Nodes') + ' 个兼容节点，不含 Clash 分流规则。';
+                } else this.combinationWarning = '当前来源不支持手机输出，请检查节点协议。';
             },
 
             async submitForm() {
@@ -622,6 +629,7 @@ export const formLogicFn = (t) => {
 
                             // Map types to their corresponding path prefixes
                             const prefixMap = {
+                                android: 'g',
                                 xray: 'x',
                                 v2rayn: 'n',
                                 singbox: 'b',
@@ -678,13 +686,13 @@ export const formLogicFn = (t) => {
                     const url = new URL(text);
                     if (url.origin !== location.origin) return false;
                     // Check if it matches our short link pattern: /[bcxsn]/[code]
-                    const pathMatch = url.pathname.match(/^\/([bcxsn])\/([a-zA-Z0-9_-]+)$/);
+                    const pathMatch = url.pathname.match(/^\/([bcxsng])\/([a-zA-Z0-9_-]+)$/);
                     if (pathMatch) {
                         return true;
                     }
 
                     // Check if it's a full subscription URL with query params
-                    const fullMatch = url.pathname.match(/^\/(singbox|clash|xray|surge|v2rayn)$/);
+                    const fullMatch = url.pathname.match(/^\/(singbox|clash|xray|surge|v2rayn|android)$/);
                     if (fullMatch && url.search) {
                         return true;
                     }
@@ -712,7 +720,7 @@ export const formLogicFn = (t) => {
                     }
 
                     // Check if it's a short link
-                    const shortMatch = urlToParse.pathname.match(/^\/([bcxsn])\/([a-zA-Z0-9_-]+)$/);
+                    const shortMatch = urlToParse.pathname.match(/^\/([bcxsng])\/([a-zA-Z0-9_-]+)$/);
 
                     if (shortMatch) {
                         // It's a short link, resolve it first

@@ -16,6 +16,10 @@ import { ShortLinkService } from '../services/shortLinkService.js';
 import { ConfigStorageService } from '../services/configStorageService.js';
 import { resolveNodeCombinations } from '../services/nodeCombinations.js';
 import { buildSmartClash } from '../services/smartMerge.js';
+import { mountLibrary } from '../services/library.js';
+import { mobileOutput } from '../builders/androidSubscription.js';
+import { managementPage } from '../components/management.js';
+import yaml from 'js-yaml';
 import { generateV2rayNSubscription } from '../builders/v2rayNSubscription.js';
 import { ServiceError, MissingDependencyError, InvalidConfigError } from '../services/errors.js';
 import { normalizeRuntime } from '../runtime/runtimeConfig.js';
@@ -27,7 +31,15 @@ export function createApp(bindings = {}) {
     const runtime = normalizeRuntime(bindings);
     const services = {
         shortLinks: runtime.kv ? new ShortLinkService(runtime.kv, { shortLinkTtlSeconds: runtime.config.shortLinkTtlSeconds }) : null,
-        configStorage: runtime.kv ? new ConfigStorageService(runtime.kv, { configTtlSeconds: runtime.config.configTtlSeconds }) : null
+        configStorage: runtime.kv ? new ConfigStorageService(runtime.kv, { configTtlSeconds: runtime.config.configTtlSeconds }) : null,
+        async defaultExits() {
+            const code = runtime.config.defaultFixedExitsCode;
+            if (!code) throw new MissingDependencyError('Default server exits are not configured');
+            const stored = await requireShortLinkService(services.shortLinks).resolveShortCode(code);
+            const input = stored && new URLSearchParams(stored).get('config');
+            if (!input?.trim()) throw new MissingDependencyError('Default server exits are unavailable');
+            return input;
+        }
     };
 
     const app = new Hono();
@@ -38,20 +50,15 @@ export function createApp(bindings = {}) {
         c.set('lang', lang);
         c.set('t', createTranslator(lang));
         if (parseBooleanFlag(c.req.query('smart_merge'))) {
-            if (new URL(c.req.url).pathname !== '/clash' || hasExplicitCombinationInputs(c)
+            if (!['/clash', '/xray', '/v2rayn', '/android'].includes(new URL(c.req.url).pathname) || hasExplicitCombinationInputs(c)
                 || parseBooleanFlag(c.req.query('chainFixedExits')) || c.req.query('configId')) {
-                return c.text('Smart merge requires a standalone Clash request', 400);
+                return c.text('Smart merge requires a standalone Clash or mobile request', 400);
             }
             c.set('smartMerge', true);
         }
         if (parseBooleanFlag(c.req.query('server_exits'))) {
             try {
-                const code = runtime.config.defaultFixedExitsCode;
-                if (!code) throw new MissingDependencyError('Default server exits are not configured');
-                const stored = await requireShortLinkService(services.shortLinks).resolveShortCode(code);
-                const input = stored && new URLSearchParams(stored).get('config');
-                if (!input?.trim()) throw new MissingDependencyError('Default server exits are unavailable');
-                c.set('serverExitsInput', input);
+                c.set('serverExitsInput', await services.defaultExits());
                 c.header('X-Server-Exits', 'enabled');
             } catch (error) {
                 return handleError(c, error, runtime.logger);
@@ -82,6 +89,31 @@ export function createApp(bindings = {}) {
             }
         }
         await next();
+    });
+
+    app.get('/manage', c => {
+        c.header('Cache-Control', 'private, no-store');
+        c.header('Referrer-Policy', 'no-referrer');
+        c.header('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+        return c.html(managementPage());
+    });
+
+    mountLibrary(app, runtime.kv, async (c, library, user, format) => {
+        const sources = user.sources.map(id => library.sources.find(s => s.id === id));
+        if (sources.some(s => !s)) throw new InvalidConfigError('所选来源不存在。');
+        const builder = new ClashConfigBuilder('', [...PREDEFINED_RULE_SETS.balanced, 'Ad Block'], [],
+            undefined, 'zh-CN', 'Mihomo/1.19.35', false, false, undefined, undefined, false);
+        const rules = await buildSmartClash(builder, c, services, sources, user);
+        const body = formatSmartClash(builder, rules);
+        const config = builder.config;
+        if (format === 'clash') return c.text(body, 200, { 'Content-Type': 'text/yaml; charset=utf-8' });
+        if (format === 'preview') {
+            let mobile;
+            try { mobile = mobileOutput(config, 'android'); } catch { mobile = { mode: 'unsupported', count: 0 }; }
+            return { nodes: config.proxies.length, groups: config['proxy-groups'].length, mobile: mobile.mode, mobileNodes: mobile.count,
+                exits: config['proxy-groups'][0].proxies.filter(name => !['DIRECT', 'REJECT'].includes(name)) };
+        }
+        return mobileResponse(c, mobileOutput(config, format));
     });
 
     app.get('/', (c) => {
@@ -210,14 +242,15 @@ export function createApp(bindings = {}) {
                 externalUiDownloadUrl,
                 includeAutoSelect
             );
-            if (smart) await buildSmartClash(builder, c, services);
+            let extraRules;
+            if (smart) extraRules = await buildSmartClash(builder, c, services);
             else await buildClientConfig(builder, c);
             const userinfo = builder.getSubscriptionUserinfo();
             const headers = { 'Content-Type': 'text/yaml; charset=utf-8' };
             if (userinfo) {
                 headers['subscription-userinfo'] = userinfo;
             }
-            return c.text(builder.formatConfig(), 200, headers);
+            return c.text(formatSmartClash(builder, extraRules), 200, headers);
         } catch (error) {
             if (c.get('smartMerge') && !(error instanceof InvalidConfigError)) {
                 return c.text('无法读取合并来源，请检查订阅或节点格式。', 400);
@@ -314,7 +347,27 @@ export function createApp(bindings = {}) {
         }
     });
 
+    // A stored template can contain most of the subscription. Use the same resolved
+    // nodes and routing as Clash without a network fetch or another auth roundtrip.
+    const mobileFromClash = async (c, format) => {
+        try {
+            const url = new URL(c.req.url);
+            url.pathname = '/clash';
+            url.searchParams.set('lang', 'zh-CN');
+            const response = await app.fetch(new Request(url, c.req.raw), c.env);
+            if (!response.ok) return response;
+            const config = yaml.load(await response.text());
+            const info = response.headers.get('subscription-userinfo');
+            if (info) c.header('subscription-userinfo', info);
+            return mobileResponse(c, mobileOutput(config, format));
+        } catch (error) {
+            return c.text(error instanceof InvalidConfigError ? error.message : 'Invalid mobile subscription', 400);
+        }
+    };
+    app.get('/android', c => mobileFromClash(c, 'android'));
+
     app.get('/xray', async (c) => {
+        if (c.get('smartMerge') || c.req.query('configId')?.startsWith('clash_')) return mobileFromClash(c, 'nodes');
         if (hasExplicitCombinationInputs(c)) return c.text('Use v2rayN/v2rayNG combination output for these node sources', 400);
         const inputString = c.req.query('config') || '';
         if (!inputString && !c.get('serverExitsInput')) {
@@ -375,6 +428,7 @@ export function createApp(bindings = {}) {
     });
 
     app.get('/v2rayn', async (c) => {
+        if (c.get('smartMerge') || c.req.query('configId')?.startsWith('clash_')) return mobileFromClash(c, 'native');
         try {
             const combination = await resolveRequestCombination(c);
             if (!combination.nodes.length) return c.text('Missing config parameter', 400);
@@ -421,7 +475,11 @@ export function createApp(bindings = {}) {
 
             const url = new URL(c.req.url);
             // Serve subscriptions directly so clients do not need another authenticated request.
-            const request = new Request(`${url.origin}/${prefix}${originalParam}`, c.req.raw);
+            const params = new URLSearchParams(originalParam);
+            const android = /\bv2rayNG\b/i.test(getRequestHeader(c.req, 'User-Agent') || '');
+            const routed = params.get('smart_merge') === 'true' || params.get('configId')?.startsWith('clash_');
+            const target = android && routed && ['clash', 'v2rayn'].includes(prefix) ? 'android' : prefix;
+            const request = new Request(`${url.origin}/${target}${originalParam}`, c.req.raw);
             return await app.fetch(request, c.env);
         } catch (error) {
             return handleError(c, error, runtime.logger);
@@ -433,6 +491,7 @@ export function createApp(bindings = {}) {
     app.get('/c/:code', shortLinkHandler('clash'));
     app.get('/x/:code', shortLinkHandler('xray'));
     app.get('/n/:code', shortLinkHandler('v2rayn'));
+    app.get('/g/:code', shortLinkHandler('android'));
 
     app.post('/config', async (c) => {
         try {
@@ -465,13 +524,13 @@ export function createApp(bindings = {}) {
 
             const prefix = pathParts[1];
             const shortCode = pathParts[2];
-            if (!['b', 'c', 'x', 's', 'n'].includes(prefix)) return c.text(t('invalidShortUrl'), 400);
+            if (!['b', 'c', 'x', 's', 'n', 'g'].includes(prefix)) return c.text(t('invalidShortUrl'), 400);
 
             const shortLinks = requireShortLinkService(services.shortLinks);
             const originalParam = await shortLinks.resolveShortCode(shortCode);
             if (!originalParam) return c.text(t('shortUrlNotFound'), 404);
 
-            const mapping = { b: 'singbox', c: 'clash', x: 'xray', s: 'surge', n: 'v2rayn' };
+            const mapping = { b: 'singbox', c: 'clash', x: 'xray', s: 'surge', n: 'v2rayn', g: 'android' };
             const originalUrl = `${urlObj.origin}/${mapping[prefix]}${originalParam}`;
             return c.json({ originalUrl });
         } catch (error) {
@@ -492,6 +551,20 @@ export function createApp(bindings = {}) {
     });
 
     return app;
+}
+
+function formatSmartClash(builder, extraRules) {
+    const body = builder.formatConfig();
+    if (!extraRules?.length) return body;
+    const firstService = builder.config.rules.findIndex(rule => rule.startsWith('RULE-SET,category-ai-!cn,') || rule.startsWith('RULE-SET,google,'));
+    builder.config.rules.splice(Math.max(0, firstService), 0, ...extraRules);
+    return yaml.dump(builder.config);
+}
+
+function mobileResponse(c, result) {
+    c.header('X-Mobile-Mode', result.mode);
+    c.header('X-Mobile-Nodes', String(result.count));
+    return c.text(result.body, 200, { 'Content-Type': result.mode === 'routing' ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8' });
 }
 
 export function parseSelectedRules(raw) {

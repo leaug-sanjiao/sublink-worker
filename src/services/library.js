@@ -95,19 +95,20 @@ export function mountLibrary(app, kv, render) {
                     (logout ? 0 : 2592000) + (origin.startsWith('https:') ? '; Secure' : ''));
                 if (logout) return c.json({ locked: true });
             }
-            if (['source', 'user', 'preview'].includes(data.action)) {
+            if (['source', 'user', 'preview', 'rotate'].includes(data.action)) {
                 if (library.revision !== data.revision) throw new ServiceError('内容已更新，请刷新后再保存。', 409);
                 const source = data.action === 'source';
                 const list = source ? library.sources : library.users;
                 const existing = data.id ? list.find(item => item.id === data.id) : null;
                 if (data.id && !existing) throw new InvalidConfigError('记录不存在。');
                 if (!existing && list.length >= 100) throw new InvalidConfigError('当前来源库已满。');
-                const value = source ? {
+                if (data.action === 'rotate' && !existing) throw new InvalidConfigError('请选择要重置的用户。');
+                const value = data.action === 'rotate' ? { ...existing, id: randomKey() } : source ? {
                     id: existing?.id || randomKey(), name: label(data.name),
                     input: existing && !data.input?.trim() ? existing.input : sourceInput(data.input, origin),
                     role: roles.includes(data.role) ? data.role : ''
                 } : userPlan(data, library, existing);
-                if (list.some(i => i.id !== value.id && i.name === value.name)) throw new InvalidConfigError('名称重复，请换一个名称。');
+                if (list.some(i => i !== existing && i.name === value.name)) throw new InvalidConfigError('名称重复，请换一个名称。');
                 if (existing) list[list.indexOf(existing)] = value;
                 else list.push(value);
                 if (data.action === 'preview') return c.json(await render(c, library, value, 'preview'));
@@ -119,7 +120,7 @@ export function mountLibrary(app, kv, render) {
                         user.mobile = report.mobile;
                     }
                 }
-                if (!source && value.enabled) value.mobile = (await render(c, library, value, 'preview')).mobile;
+                if (data.action === 'user' && value.enabled) value.mobile = (await render(c, library, value, 'preview')).mobile;
                 const current = await load(kv, id);
                 if (current?.revision !== library.revision) throw new ServiceError('内容已更新，请刷新后再保存。', 409);
                 library.revision = randomKey();

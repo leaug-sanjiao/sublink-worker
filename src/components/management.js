@@ -130,15 +130,22 @@ function manageSubscriptions() {
                     policy.append(node('span', title + ' · ' + (roles[value] || (field === 'main_exit' ? '自动' : field === 'gemini_exit' ? '沿用来源' : '跟随主出口'))));
                 }
                 row.append(policy);
+                const links = node('div', null, 'links');
                 if (item.enabled) {
-                    const links = node('div', null, 'links');
                     for (const [key, text] of Object.entries({ clash: 'Clash', android: 'v2rayNG', nodes: '普通节点' })) {
                         if (key !== 'clash' && item.mobile === 'unsupported') continue;
                         links.append(button('复制 ' + text, () => copy(location.origin + item.links[key], text + ' 链接'), 'soft'));
                     }
-                    row.append(links);
                     if (item.mobile !== 'routing') row.append(node('p', item.mobile === 'nodes' ? '此组合在手机端仅提供节点列表。' : '此组合暂不支持手机输出。'));
                 }
+                links.append(button('重置链接', () => {
+                    if (!confirm('确定重置「' + item.name + '」的全部订阅地址？旧地址在同步后失效，所有设备需要换用新地址。已下载的节点不会撤销。')) return;
+                    task(async () => {
+                        update(await api('rotate', { id: item.id }));
+                        message('已更换此用户的订阅密钥。请重新复制链接，边缘节点同步需要一些时间。');
+                    });
+                }));
+                row.append(links);
             }
             list.append(row);
         }
@@ -188,6 +195,12 @@ function manageSubscriptions() {
     el('logout').onclick = () => {
         if (confirm('退出后需要管理密钥才能重新打开，确认已保存？')) task(async () => update(await api('logout')));
     };
+    el('signout').onclick = () => task(async () => {
+        if (!confirm('退出管理员登录并关闭来源库？请确保已保存来源库管理密钥。')) return;
+        const r = await fetch('/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        if (!r.ok && r.status !== 401) throw new Error('退出失败，请稍后重试。');
+        location.replace('/login?next=manage');
+    });
     el('create').onclick = () => task(async () => update(await api('create')));
     el('open').onclick = () => task(async () => update(await api('open', { key: el('key').value.trim() })));
     el('preview').onclick = () => task(async () => {
@@ -243,7 +256,7 @@ dialog::backdrop{background:#0c223a66}label{display:block;margin:15px 0;font-siz
 .buttons{margin-top:20px}.buttons #cancel{margin-left:auto}body[aria-busy] button{pointer-events:none;opacity:.65}
 @media(max-width:550px){nav strong{font-size:17px}nav a{padding-left:8px;font-size:13px}nav{gap:8px}#logout{padding:6px}h1{font-size:25px;margin:20px 0 14px}article,dialog,#entry{padding:17px}.bar button,.links button{font-size:13px;padding:9px}.links{gap:6px}.bar span{margin-left:3px}#fields{grid-template-columns:1fr}input,textarea,select{font-size:16px}.buttons{gap:6px}.buttons button{padding:9px 10px}}
 </style></head>
-<body><header><nav><strong>Sublink</strong><a href="/">返回转换器</a><button id="logout" hidden>退出来源库</button></nav></header>
+<body><header><nav><strong>Sublink</strong><a href="/">返回转换器</a><button id="logout" hidden>退出来源库</button><button id="signout">退出登录</button></nav></header>
 <main><h1>订阅管理</h1>
 <div id="message" role="status" aria-live="polite"></div><p id="loading">正在读取来源库…</p>
 <section id="entry" hidden><h2>统一管理节点和订阅源</h2>
@@ -255,7 +268,7 @@ dialog::backdrop{background:#0c223a66}label{display:block;margin:15px 0;font-siz
 <dialog id="editor" aria-labelledby="title"><form id="form">
 <h2 id="title"></h2><label><span id="nameLabel"></span><input id="name" required maxlength="64" autocomplete="off"></label>
 <div id="sourceFields"><label>节点或订阅地址<textarea id="input" rows="5" spellcheck="false" autocomplete="off"></textarea></label>
-<p>更新时会重新读取订阅地址。直接粘贴的节点可在这里替换。已保存的凭据不会回显。</p>
+<p>优先粘贴本站已有的 Clash 订阅短链，可保留双栈和分流来源。单条节点地址应为服务器公网地址，不能用 localhost。已保存的凭据不会回显。</p>
 <label>来源用途<select id="role"></select></label><p>混合来源请用自动识别。手动指定出口时，该来源的所有节点都会加入同一组。</p>
 <p id="affected"></p></div>
 <div id="userFields"><p>勾选此用户可以使用的来源</p><div id="choices"></div><div id="fields"></div>

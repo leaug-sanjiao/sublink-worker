@@ -9,7 +9,18 @@ kv_namespaces = [
 ]
 
 [vars]
+ADMIN_KEY_SHA256 = "37f30098deaa6ac9963d4ec451eb02aa18b647ebb026504dc7fecd445871e28b"
 DEFAULT_FIXED_EXITS_CODE = "server-exits-v1"
 
 [assets]
 directory = "./public"
+
+[[ratelimits]]
+name = "LOGIN_LIMIT"
+namespace_id = "417261"
+simple = { limit = 8, period = 60 }
+
+[[ratelimits]]
+name = "REQUEST_LIMIT"
+namespace_id = "417262"
+simple = { limit = 120, period = 60 }

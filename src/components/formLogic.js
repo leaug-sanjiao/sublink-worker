@@ -116,7 +116,6 @@ export const formLogicFn = (t) => {
             loading: false,
             generatedLinks: null,
             shortenedLinks: null,
-            accessToken: '',
             qrCodeDataUrl: '',
             shortening: false,
             customShortCode: '',
@@ -397,23 +396,17 @@ export const formLogicFn = (t) => {
                 window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
             },
 
-            async loadAccessToken() {
-                if (this.accessToken) return;
-
-                const response = await fetch('/access-token', { cache: 'no-store' });
-                if (response.status === 404) return;
-                if (!response.ok) throw new Error('Access token is unavailable');
-
-                this.accessToken = (await response.text()).trim();
-                if (!this.accessToken) throw new Error('Access token is empty');
-            },
-
-            withAccessToken(url) {
-                if (!this.accessToken) return url;
-
-                const protectedUrl = new URL(url);
-                protectedUrl.searchParams.set('token', this.accessToken);
-                return protectedUrl.toString();
+            async signLinks(links) {
+                const response = await fetch('/auth/sign', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ urls: Object.values(links) })
+                });
+                // Other runtimes serve the original converter without the Worker access gate.
+                if (response.status === 404) return links;
+                if (!response.ok) throw new Error('Unable to authorize links');
+                const { urls } = await response.json();
+                if (urls?.length !== Object.keys(links).length) throw new Error('Missing download link');
+                return Object.fromEntries(Object.keys(links).map((key, i) => [key, urls[i]]));
             },
 
             showQrCode(url) {
@@ -457,7 +450,7 @@ export const formLogicFn = (t) => {
                 if (this.aiExit) params.set('ai_exit', this.aiExit);
                 if (this.googleExit) params.set('google_exit', this.googleExit);
                 params.set('lang', window.APP_LANG);
-                const clash = this.withAccessToken(location.origin + '/clash?' + params.toString());
+                const clash = location.origin + '/clash?' + params.toString();
                 const result = await fetch(clash);
                 if (!result.ok || !result.headers.has('X-Smart-Merge')) {
                     const detail = result.status === 400 ? await result.text() : '';
@@ -465,14 +458,15 @@ export const formLogicFn = (t) => {
                     return;
                 }
                 this.mergeSummary = JSON.parse(decodeURIComponent(result.headers.get('X-Smart-Merge')));
-                this.generatedLinks = { clash };
-                const android = this.withAccessToken(location.origin + '/android?' + params.toString());
+                const links = { clash };
+                const android = location.origin + '/android?' + params.toString();
                 const phone = await fetch(android).catch(() => null);
                 if (phone?.ok && phone.headers.has('X-Mobile-Mode')) {
-                    this.generatedLinks.android = android;
-                    this.generatedLinks.xray = this.withAccessToken(location.origin + '/xray?' + params.toString());
+                    links.android = android;
+                    links.xray = location.origin + '/xray?' + params.toString();
                     if (phone.headers.get('X-Mobile-Mode') === 'nodes') this.combinationWarning = '手机端仅提供 ' + phone.headers.get('X-Mobile-Nodes') + ' 个兼容节点，不含 Clash 分流规则。';
                 } else this.combinationWarning = '当前来源不支持手机输出，请检查节点协议。';
+                this.generatedLinks = await this.signLinks(links);
             },
 
             async submitForm() {
@@ -490,8 +484,6 @@ export const formLogicFn = (t) => {
                         alert(window.APP_TRANSLATIONS.nodeChainsRequireFront);
                         return;
                     }
-                    await this.loadAccessToken();
-
                     // Get custom rules from the child component via the hidden input
                     const customRulesInput = document.querySelector('input[name="customRules"]');
                     const customRules = customRulesInput && customRulesInput.value ? JSON.parse(customRulesInput.value) : [];
@@ -533,22 +525,22 @@ export const formLogicFn = (t) => {
 
                     const queryString = params.toString();
 
-                    this.generatedLinks = {
-                        singbox: this.withAccessToken(origin + '/singbox?' + queryString),
-                        clash: this.withAccessToken(origin + '/clash?' + queryString)
+                    const links = {
+                        singbox: origin + '/singbox?' + queryString,
+                        clash: origin + '/clash?' + queryString
                     };
                     if (combinations) {
-                        const clashResponse = await fetch(this.generatedLinks.clash);
+                        const clashResponse = await fetch(links.clash);
                         if (!clashResponse.ok) {
                             this.generatedLinks = null;
                             alert(window.APP_TRANSLATIONS.nodeCombinationsInvalid);
                             return;
                         }
-                        const nativeUrl = this.withAccessToken(origin + '/v2rayn?' + queryString);
+                        const nativeUrl = origin + '/v2rayn?' + queryString;
                         try {
                             const nativeResponse = await fetch(nativeUrl);
                             if (nativeResponse.ok) {
-                                this.generatedLinks.v2rayn = nativeUrl;
+                                links.v2rayn = nativeUrl;
                                 const count = Number(nativeResponse.headers.get('X-Excluded-Front-Nodes') || 0);
                                 if (count) this.combinationWarning = window.APP_TRANSLATIONS.nodeChainsExcluded.replace('{count}', String(count));
                             } else {
@@ -557,11 +549,12 @@ export const formLogicFn = (t) => {
                         } catch {
                             this.combinationWarning = window.APP_TRANSLATIONS.nodeChainsNativeUnavailable;
                         }
-                        if (!explicitCombinations) this.generatedLinks.xray = this.withAccessToken(origin + '/xray?' + queryString);
+                        if (!explicitCombinations) links.xray = origin + '/xray?' + queryString;
                     } else {
-                        this.generatedLinks.xray = this.withAccessToken(origin + '/xray?' + queryString);
-                        this.generatedLinks.surge = this.withAccessToken(origin + '/surge?' + queryString);
+                        links.xray = origin + '/xray?' + queryString;
+                        links.surge = origin + '/surge?' + queryString;
                     }
+                    this.generatedLinks = await this.signLinks(links);
 
                     // Scroll to results
                     setTimeout(() => {
@@ -599,52 +592,25 @@ export const formLogicFn = (t) => {
                     const origin = window.location.origin;
                     const shortened = {};
 
-                    // Use custom short code if provided, otherwise let backend generate it once
-                    let shortCode = this.customShortCode.trim();
-                    let isFirstRequest = true;
-
-                    // Shorten each link type
-                    for (const [type, url] of Object.entries(this.generatedLinks)) {
-                        try {
-                            const storedUrl = new URL(url);
-                            storedUrl.searchParams.delete('token');
-                            const response = await fetch(`${origin}/shorten-v2`, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ url: storedUrl.toString(), shortCode: shortCode || undefined })
-                            });
-                            if (!response.ok) {
-                                const error = new Error(`Failed to shorten ${type} link`);
-                                error.status = response.status;
-                                throw error;
-                            }
-                            const returnedCode = await response.text();
-
-                            // If this is the first request and no custom code was provided,
-                            // use the backend-generated code for all subsequent requests
-                            if (isFirstRequest && !shortCode) {
-                                shortCode = returnedCode;
-                            }
-                            isFirstRequest = false;
-
-                            // Map types to their corresponding path prefixes
-                            const prefixMap = {
-                                android: 'g',
-                                xray: 'x',
-                                v2rayn: 'n',
-                                singbox: 'b',
-                                clash: 'c',
-                                surge: 's'
-                            };
-
-                            shortened[type] = this.withAccessToken(`${origin}/${prefixMap[type]}/${returnedCode}`);
-                        } catch (error) {
-                            console.error(`Error shortening ${type} link:`, error);
-                            throw error;
-                        }
+                    // All formats share the same source. Write it only once, then authorize each path.
+                    const storedUrl = new URL(this.generatedLinks.clash);
+                    storedUrl.searchParams.delete('token');
+                    storedUrl.searchParams.delete('sig');
+                    const response = await fetch('/shorten-v2', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ url: storedUrl.toString(), shortCode: this.customShortCode.trim() || undefined })
+                    });
+                    if (!response.ok) {
+                        const error = new Error('Failed to shorten links');
+                        error.status = response.status;
+                        throw error;
                     }
-
-                    this.shortenedLinks = shortened;
+                    const code = await response.text();
+                    const prefixes = { android: 'g', xray: 'x', v2rayn: 'n', singbox: 'b', clash: 'c', surge: 's' };
+                    for (const type of Object.keys(this.generatedLinks)) {
+                        shortened[type] = origin + '/' + prefixes[type] + '/' + encodeURIComponent(code);
+                    }
+                    this.shortenedLinks = await this.signLinks(shortened);
                 } catch (error) {
                     console.error('Error shortening links:', error);
                     alert(error.status === 409

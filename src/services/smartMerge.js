@@ -38,7 +38,7 @@ async function readSources(input, defaults, origin, services, ua, sources) {
             throw new InvalidConfigError('请使用独立节点，已串联的节点不能再次合并。');
         }
         if (/^(localhost\.?|127\..*|::1|0\.0\.0\.0)$/i.test(node.server)) {
-            throw new InvalidConfigError('节点地址指向本机，请换成服务器的公网地址。');
+            throw new InvalidConfigError('节点地址指向本机。请粘贴本站已有的 Clash 订阅短链，或将节点的 localhost 改为中转服务器公网地址，保留端口和其他参数。');
         }
         const key = accountKey(node);
         const role = assignedRole || (trusted ? exitOf(node) : 'other');

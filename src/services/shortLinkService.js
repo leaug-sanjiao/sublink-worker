@@ -17,7 +17,7 @@ export class ShortLinkService {
     async createShortLink(queryString, providedCode) {
         const kv = this.ensureKv();
         const shortCode = providedCode || generateWebPath();
-        if (shortCode.startsWith('library:')) throw new ServiceError('Reserved short code', 400);
+        if (/^(?:library|security):/.test(shortCode)) throw new ServiceError('Reserved short code', 400);
         const existing = await kv.get(shortCode);
         const previous = new URLSearchParams(existing || '');
         const next = new URLSearchParams(queryString);
@@ -33,7 +33,7 @@ export class ShortLinkService {
     }
 
     async resolveShortCode(code) {
-        if (code.startsWith('library:')) return null;
+        if (/^(?:library|security):/.test(code)) return null;
         const kv = this.ensureKv();
         return kv.get(code);
     }

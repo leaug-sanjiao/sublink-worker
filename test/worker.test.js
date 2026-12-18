@@ -18,17 +18,19 @@ const createTestApp = (overrides = {}) => {
 };
 
 describe('Worker', () => {
-    it('GET /access-token only returns the token to an authenticated request', async () => {
+    it('GET /access-token never discloses the legacy token, including to its former cookie', async () => {
         const env = { ACCESS_TOKEN: 'test-access-token' };
         const unauthorized = await worker.fetch(new Request('http://localhost/access-token?token=wrong'), env);
         const authorized = await worker.fetch(new Request('http://localhost/access-token', {
             headers: { Cookie: `sublink_auth=${env.ACCESS_TOKEN}` }
         }), env);
 
-        expect(unauthorized.status).toBe(401);
-        expect(authorized.status).toBe(200);
-        expect(authorized.headers.get('cache-control')).toBe('no-store');
-        expect(await authorized.text()).toBe(env.ACCESS_TOKEN);
+        for (const response of [unauthorized, authorized]) {
+            expect(response.status).toBe(404);
+            expect(response.headers.get('cache-control')).toContain('no-store');
+            expect(response.headers.has('set-cookie')).toBe(false);
+            expect(await response.text()).not.toContain(env.ACCESS_TOKEN);
+        }
     });
 
     it('GET / returns HTML', async () => {

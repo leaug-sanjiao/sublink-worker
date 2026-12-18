@@ -1,6 +1,7 @@
 import { convertYamlProxyToObject } from '../parsers/convertYamlProxyToObject.js';
 import { accountKey, parseNodes } from './nodeCombinations.js';
 import { InvalidConfigError } from './errors.js';
+import { googleAIRules } from './googleAI.js';
 
 const exits = {
     smart: '智能分流',
@@ -15,14 +16,14 @@ function exitOf(node) {
     if (node.type !== 'vless' || !node.tls?.reality?.enabled) return 'other';
     if (/^DMIT-AI(?:-IPv[46])?$/.test(node.tag)) return 'smart';
     if (/^DMIT-Direct(?:-IPv[46])?$/.test(node.tag)) return 'relay';
-    const name = node.tag.replace(/^(?:VMISS|诺联中转) · /, '');
+    const name = node.tag.replace(/^(?:VMISS|诺联中转|DMIT) · /, '').replace(/ · IPv[46]$/, '');
     if (name === '诺联分流') return 'smart';
     return Object.keys(exits).find(key => exits[key] === name) || 'other';
 }
 
 // Only send known relay labels in the summary, never arbitrary subscription text.
 function relayLabel(tag) {
-    return tag.match(/^(VMISS|诺联中转) · /)?.[1]
+    return tag.match(/^(VMISS|诺联中转|DMIT) · /)?.[1]
         || tag.match(/^DMIT-(?:AI|Direct)(?:-IPv[46])?$/)?.[0];
 }
 
@@ -112,7 +113,7 @@ async function readSources(input, defaults, origin, services, ua, sources) {
         }
     }
     for (const source of sources || [{ input }]) {
-        assignedRole = source.role || '';
+        assignedRole = source.role === 'ai-only' ? '' : source.role || '';
         const lines = source.input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         for (const [index, line] of lines.entries()) await readLine(line, index);
     }
@@ -121,6 +122,8 @@ async function readSources(input, defaults, origin, services, ua, sources) {
 }
 
 export async function buildSmartClash(builder, c, services, sources, plan) {
+    const aiOnly = sources?.some(s => s.role === 'ai-only');
+    if (aiOnly && sources.length !== 1) throw new InvalidConfigError('AI 双选择来源必须单独使用。');
     const { records, duplicates, userinfo, googleRules } = await readSources(
         builder.inputString, c.get('serverExitsInput'), new URL(c.req.url).origin, services, builder.userAgent, sources
     );
@@ -157,6 +160,9 @@ export async function buildSmartClash(builder, c, services, sources, plan) {
         }
     }
 
+    if (aiOnly && (choices.length !== 3 || !counts.relay || !counts.novix || !counts.webshare)) {
+        throw new InvalidConfigError('AI 双选择来源需要中转原出口、诺联固定出口和 Webshare固定出口三类自建节点。');
+    }
     const selected = param => {
         const key = plan ? plan[param] : c.req.query(param);
         if (!key) return null;
@@ -164,20 +170,25 @@ export async function buildSmartClash(builder, c, services, sources, plan) {
         return exits[key];
     };
     const main = builder.t('outboundNames.Node Select');
-    const gemini = selected('gemini_exit');
+    const ai = builder.t('outboundNames.AI Services');
+    const gemini = selected('gemini_exit') || (aiOnly && exits.webshare);
     if (gemini || googleRules.size) {
         const destination = gemini || (counts.webshare ? exits.webshare : main);
-        const options = [main, ...choices];
+        const options = aiOnly ? choices : [main, ...choices];
         groups.push({ name: 'Google AI 出口', type: 'select', proxies: [destination, ...options.filter(n => n !== destination)] });
-        for (const host of ['gemini.google.com', 'aistudio.google.com', 'generativelanguage.googleapis.com',
-            'geminiweb-pa.clients6.google.com', 'robinfrontend-pa.googleapis.com', 'ai.google.dev']) {
-            googleRules.add('DOMAIN-SUFFIX,' + host + ',Google AI 出口');
+        if (plan && !googleRules.size) {
+            for (const rule of googleAIRules) googleRules.add(rule);
+        } else {
+            for (const host of ['gemini.google.com', 'aistudio.google.com', 'generativelanguage.googleapis.com',
+                'geminiweb-pa.clients6.google.com', 'robinfrontend-pa.googleapis.com', 'ai.google.dev']) {
+                googleRules.add('DOMAIN-SUFFIX,' + host + ',Google AI 出口');
+            }
         }
     }
     const preferences = new Map([
-        [main, selected('main_exit')],
-        [builder.t('outboundNames.AI Services'), selected('ai_exit')],
-        [builder.t('outboundNames.Google'), selected('google_exit')],
+        [main, aiOnly ? exits.relay : selected('main_exit')],
+        [ai, selected('ai_exit') || (aiOnly && exits.relay)],
+        [builder.t('outboundNames.Google'), aiOnly ? null : selected('google_exit')],
         [builder.t('outboundNames.Ad Block'), 'REJECT']
     ]);
     builder.addSelectors();
@@ -185,9 +196,10 @@ export async function buildSmartClash(builder, c, services, sources, plan) {
     const names = [...selectors, ...groups, ...builder.getProxies()].map(item => item.name);
     if (new Set(names).size !== names.length) throw new InvalidConfigError('分组重名，请修改自定义规则名称。');
     for (const group of selectors) {
-        const options = group.name === main ? [...choices] : [main, ...choices];
-        options.push('DIRECT', 'REJECT');
         const first = preferences.get(group.name) || (group.proxies[0] === 'DIRECT' ? 'DIRECT' : null);
+        const options = aiOnly
+            ? (group.name === ai ? choices : [first || main])
+            : [...(group.name === main ? [] : [main]), ...choices, 'DIRECT', 'REJECT'];
         group.proxies = first ? [first, ...options.filter(item => item !== first)] : options;
     }
     selectors.splice(1, 0, ...groups);

@@ -106,14 +106,25 @@ export function createApp(bindings = {}) {
         const rules = await buildSmartClash(builder, c, services, sources, user);
         const body = formatSmartClash(builder, rules);
         const config = builder.config;
-        if (format === 'clash') return c.text(body, 200, { 'Content-Type': 'text/yaml; charset=utf-8' });
+        const aiOnly = sources.some(s => s.role === 'ai-only');
+        if (format === 'clash') {
+            const title = user.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+            const filename = encodeURIComponent(title.toWellFormed()).replace(/['()]/g, ch => '%' + ch.charCodeAt(0).toString(16));
+            return c.text(body, 200, {
+                'Content-Type': 'text/yaml; charset=utf-8',
+                'Content-Disposition': "attachment; filename*=UTF-8''" + filename + '.yaml'
+            });
+        }
         if (format === 'preview') {
             let mobile;
-            try { mobile = mobileOutput(config, 'android'); } catch { mobile = { mode: 'unsupported', count: 0 }; }
+            try { mobile = mobileOutput(config, 'android', aiOnly); } catch (error) {
+                if (aiOnly) throw error;
+                mobile = { mode: 'unsupported', count: 0 };
+            }
             return { nodes: config.proxies.length, groups: config['proxy-groups'].length, mobile: mobile.mode, mobileNodes: mobile.count,
                 exits: config['proxy-groups'][0].proxies.filter(name => !['DIRECT', 'REJECT'].includes(name)) };
         }
-        return mobileResponse(c, mobileOutput(config, format));
+        return mobileResponse(c, mobileOutput(config, format, aiOnly));
     });
 
     app.get('/', (c) => {

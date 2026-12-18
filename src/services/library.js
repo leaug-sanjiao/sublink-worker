@@ -1,15 +1,16 @@
 import { InvalidConfigError, ServiceError } from './errors.js';
 
 const keyPattern = /^[0-9a-f]{64}$/;
-const formats = ['clash', 'android', 'nodes'];
+const formats = ['clash', 'android', 'windows', 'nodes'];
 const roles = ['', 'smart', 'relay', 'novix', 'webshare', 'other'];
 const deny = () => { throw new ServiceError('订阅不存在或已停用', 404); };
 const randomKey = () => crypto.randomUUID().replace(/-/g, '');
+const aiOnly = (library, ids) => library.sources.some(s => ids.includes(s.id) && s.role === 'ai-only');
 
 export function isFeedRequest(request) {
     const url = new URL(request.url);
     return request.method === 'GET' && !url.search && !url.href.includes('?')
-        && /^\/feed\/[a-f0-9]{64}\/[a-f0-9]{32}\/(clash|android|nodes)$/.test(url.pathname);
+        && /^\/feed\/[a-f0-9]{64}\/[a-f0-9]{32}\/(clash|android|windows|nodes)$/.test(url.pathname);
 }
 
 async function libraryId(key) {
@@ -49,6 +50,13 @@ function userPlan(data, library, existing) {
         if (!roles.includes(value)) throw new InvalidConfigError('出口选项无效。');
         user[field] = value;
     }
+    if (aiOnly(library, ids)) {
+        if (ids.length !== 1) throw new InvalidConfigError('AI 双选择来源必须单独使用。');
+        user.main_exit = 'relay';
+        user.google_exit = '';
+        user.ai_exit ||= 'relay';
+        user.gemini_exit ||= 'webshare';
+    }
     return user;
 }
 
@@ -57,7 +65,9 @@ function publicView(id, library) {
         revision: library.revision,
         sources: library.sources.map(({ id, name, role, input }) => ({ id, name, role, lines: input.split('\n').length })),
         users: library.users.map(user => ({
-            ...user, links: Object.fromEntries(formats.map(format => [format, '/feed/' + id + '/' + user.id + '/' + format]))
+            ...user, links: Object.fromEntries(formats
+                .filter(format => format !== 'nodes' || !aiOnly(library, user.sources))
+                .map(format => [format, '/feed/' + id + '/' + user.id + '/' + format]))
         }))
     };
 }
@@ -106,7 +116,7 @@ export function mountLibrary(app, kv, render) {
                 const value = data.action === 'rotate' ? { ...existing, id: randomKey() } : source ? {
                     id: existing?.id || randomKey(), name: label(data.name),
                     input: existing && !data.input?.trim() ? existing.input : sourceInput(data.input, origin),
-                    role: roles.includes(data.role) ? data.role : ''
+                    role: roles.includes(data.role) || data.role === 'ai-only' ? data.role : ''
                 } : userPlan(data, library, existing);
                 if (list.some(i => i !== existing && i.name === value.name)) throw new InvalidConfigError('名称重复，请换一个名称。');
                 if (existing) list[list.indexOf(existing)] = value;
@@ -139,7 +149,7 @@ export function mountLibrary(app, kv, render) {
             if (!isFeedRequest(c.req.raw)) deny();
             const library = await load(kv, c.req.param('id'));
             const user = library?.users.find(item => item.id === c.req.param('user') && item.enabled);
-            if (!user) deny();
+            if (!user || (c.req.param('format') === 'nodes' && aiOnly(library, user.sources))) deny();
             return await render(c, library, user, c.req.param('format'));
         } catch (error) {
             if (error instanceof ServiceError && error.status === 404) return c.text('Not found', 404);

@@ -12,6 +12,7 @@ function manageSubscriptions() {
         for (const [value, name] of Object.entries({ '': first, ...roles })) select.add(new Option(name, value));
     };
     options(el('role'), '根据自建节点识别');
+    el('role').add(new Option('仅 AI 和 Google AI 可切换（独立使用）', 'ai-only'));
     for (const [id, name] of Object.entries(fields)) {
         const label = node('label', name);
         const select = node('select');
@@ -70,6 +71,22 @@ function manageSubscriptions() {
         el('hint').textContent = tab === 'users' ? '每位用户有独立地址，更新订阅时读取最新来源。' : '一个来源可供多个用户使用。替换前请核对引用它的用户。';
         draw();
     }
+    function syncChoices() {
+        const inputs = [...el('choices').querySelectorAll('input')];
+        const selected = inputs.filter(cb => cb.checked);
+        const restricted = selected.some(cb => cb.dataset.role === 'ai-only');
+        for (const cb of inputs) cb.disabled = !cb.checked && selected.length > 0 && (restricted || cb.dataset.role === 'ai-only');
+        for (const field of Object.keys(fields)) {
+            const select = el(field);
+            select.disabled = restricted && ['main_exit', 'google_exit'].includes(field);
+            for (const option of select.options) {
+                option.disabled = restricted && !['relay', 'novix', 'webshare'].includes(option.value);
+            }
+            if (restricted && (select.disabled || select.selectedOptions[0]?.disabled)) {
+                select.value = field === 'gemini_exit' ? 'webshare' : 'relay';
+            }
+        }
+    }
     function openEditor(item) {
         const user = currentTab === 'users';
         if (user && !state.sources.length) { pickTab('sources'); return openEditor(); }
@@ -95,10 +112,13 @@ function manageSubscriptions() {
             const cb = node('input');
             cb.type = 'checkbox';
             cb.value = source.id;
+            cb.dataset.role = source.role;
+            cb.onchange = syncChoices;
             cb.checked = user && !!item?.sources?.includes(source.id);
-            l.append(cb, node('span', source.name));
+            l.append(cb, node('span', source.name + (source.role === 'ai-only' ? '（单独使用）' : '')));
             el('choices').append(l);
         }
+        if (user) syncChoices();
         el('editor').showModal();
         el('name').focus();
     }
@@ -119,7 +139,7 @@ function manageSubscriptions() {
         for (const item of rows) {
             const row = node('article'), head = node('div', null, 'line'), title = node('h2', item.name);
             const details = user ? item.sources.map(id => state.sources.find(s => s.id === id)?.name).join(' · ')
-                : (roles[item.role] || '自动识别') + ' · ' + item.lines + ' 条输入 · ' + state.users.filter(u => u.sources.includes(item.id)).length + ' 个用户';
+                : (item.role === 'ai-only' ? 'AI 双选择' : roles[item.role] || '自动识别') + ' · ' + item.lines + ' 条输入 · ' + state.users.filter(u => u.sources.includes(item.id)).length + ' 个用户';
             if (user) title.append(node('span', item.enabled ? '启用中' : '已停用', item.enabled ? 'on' : 'off'));
             head.append(title, button('编辑', () => openEditor(item)));
             row.append(head, node('p', details));
@@ -132,7 +152,8 @@ function manageSubscriptions() {
                 row.append(policy);
                 const links = node('div', null, 'links');
                 if (item.enabled) {
-                    for (const [key, text] of Object.entries({ clash: 'Clash', android: 'v2rayNG', nodes: '普通节点' })) {
+                    for (const [key, text] of Object.entries({ clash: 'Clash', windows: 'v2rayN', android: 'v2rayNG', nodes: '普通节点' })) {
+                        if (!item.links[key]) continue;
                         if (key !== 'clash' && item.mobile === 'unsupported') continue;
                         links.append(button('复制 ' + text, () => copy(location.origin + item.links[key], text + ' 链接'), 'soft'));
                     }
@@ -206,8 +227,8 @@ function manageSubscriptions() {
     el('preview').onclick = () => task(async () => {
         message('正在读取所选来源…');
         const r = await api('preview', formData());
-        message('Clash ' + r.nodes + ' 个节点 · ' + r.groups + ' 个分组 · ' + r.exits.join('、') + '。手机可用 ' + r.mobileNodes + ' 个节点。' +
-            ({ routing: 'Android 支持分流配置。', nodes: 'Android 仅输出节点。', unsupported: '仅支持 Clash。' })[r.mobile]);
+        message('Clash ' + r.nodes + ' 个节点 · ' + r.groups + ' 个分组 · ' + r.exits.join('、') + '。' +
+            ({ routing: 'v2rayN 和 v2rayNG 可用 ' + r.mobileNodes + ' 份分流配置。', nodes: '仅输出普通节点。', unsupported: '仅支持 Clash。' })[r.mobile]);
     });
     el('form').onsubmit = e => {
         e.preventDefault();
@@ -270,6 +291,7 @@ dialog::backdrop{background:#0c223a66}label{display:block;margin:15px 0;font-siz
 <div id="sourceFields"><label>节点或订阅地址<textarea id="input" rows="5" spellcheck="false" autocomplete="off"></textarea></label>
 <p>优先粘贴本站已有的 Clash 订阅短链，可保留双栈和分流来源。单条节点地址应为服务器公网地址，不能用 localhost。已保存的凭据不会回显。</p>
 <label>来源用途<select id="role"></select></label><p>混合来源请用自动识别。手动指定出口时，该来源的所有节点都会加入同一组。</p>
+<p>AI 双选择需包含中转原出口、诺联固定出口和 Webshare固定出口。普通代理流量走中转原出口，两个 AI 分组可独立选择。v2rayN 和 v2rayNG 以 9 份组合配置切换。</p>
 <p id="affected"></p></div>
 <div id="userFields"><p>勾选此用户可以使用的来源</p><div id="choices"></div><div id="fields"></div>
 <label class="choice"><input id="enabled" type="checkbox">启用此用户的更新链接</label>

@@ -3,7 +3,7 @@ import { encodeBase64 } from '../utils.js';
 import { InvalidConfigError } from '../services/errors.js';
 import { generateV2rayNSubscription } from './v2rayNSubscription.js';
 
-function vlessUri(p) {
+export function vlessUri(p) {
     const params = new URLSearchParams({ encryption: p.encryption || 'none', type: p.network || 'tcp' });
     if (p.flow) params.set('flow', p.flow);
     if (p.tls) {
@@ -42,7 +42,7 @@ function outbound(p, tag) {
     };
 }
 
-function androidProfiles(config, nodes) {
+function xrayProfiles(config, nodes, aiOnly) {
     const groups = new Map(config['proxy-groups'].map(g => [g.name, g.proxies]));
     const resolve = name => {
         const seen = new Set();
@@ -58,12 +58,18 @@ function androidProfiles(config, nodes) {
         return (type === 'DOMAIN' ? 'full:' : 'domain:') + host;
     });
     const primary = resolve(config['proxy-groups'][0].name) || nodes[0];
-    const googleAI = resolve('Google AI 出口');
-    // Android imports independent profiles, so put the preferred IPv4 entry first.
+    // Both clients import independent profiles. Prefer IPv4 for the initial connection.
     const ordered = [...nodes].sort((a, b) => Number(a.server.includes(':')) - Number(b.server.includes(':')));
-    const first = primary.server.includes(':') ? ordered.find(n => n.uuid === primary.uuid) : primary;
+    const preferred = p => ordered.find(n => n.uuid === p?.uuid);
+    const first = preferred(primary);
     if (first) ordered.unshift(...ordered.splice(ordered.indexOf(first), 1));
-    return ordered.map(node => {
+    const variants = aiOnly
+        ? groups.get(service('category-ai-!cn')).flatMap(ai => groups.get('Google AI 出口').map(google => ({
+            node: first, aiNode: preferred(resolve(ai)), googleAI: preferred(resolve(google)),
+            remarks: 'AI · ' + ai + ' / Google AI · ' + google
+        })))
+        : ordered.map(node => ({ node, remarks: node.name, googleAI: resolve('Google AI 出口') }));
+    return variants.map(({ node, remarks, aiNode, googleAI }) => {
         const rules = [];
         const outbounds = [outbound(node, 'proxy')];
         const target = p => {
@@ -83,6 +89,10 @@ function androidProfiles(config, nodes) {
         for (const rule of config.rules) {
             const [kind, key, group] = rule.split(',');
             if (kind !== 'RULE-SET' || key === 'category-ads-all') continue;
+            if (aiNode && key === 'category-ai-!cn') {
+                rules.push({ type: 'field', domain: ['geosite:' + key], outboundTag: target(aiNode) });
+                continue;
+            }
             const choice = groups.get(group)?.[0];
             const selected = resolve(group);
             const tag = choice === 'DIRECT' ? 'direct' : choice === 'REJECT' ? 'block'
@@ -93,7 +103,7 @@ function androidProfiles(config, nodes) {
         }
         outbounds.push({ tag: 'direct', protocol: 'freedom' }, { tag: 'block', protocol: 'blackhole' });
         return {
-            remarks: node.name, log: { loglevel: 'warning' },
+            remarks, log: { loglevel: 'warning' },
             inbounds: [{ tag: 'socks', listen: '127.0.0.1', port: 10808, protocol: 'socks',
                 settings: { auth: 'noauth', udp: true }, sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'] } }],
             outbounds, routing: { domainStrategy: 'AsIs', rules }
@@ -101,15 +111,17 @@ function androidProfiles(config, nodes) {
     });
 }
 
-export function mobileOutput(config, format) {
+export function mobileOutput(config, format, aiOnly = false) {
     const nodes = config.proxies || [];
     if (!nodes.length || nodes.some(n => n['dialer-proxy'] || !n.server || /^(localhost|127\..*|::1)$/i.test(n.server))) {
         throw new InvalidConfigError('手机订阅需要可独立连接的公网节点，请检查地址和链式配置。');
     }
     const vless = nodes.every(n => n.type === 'vless' && n.uuid && ['tcp', 'ws', 'grpc'].includes(n.network || 'tcp'));
-    if (format === 'android' && vless && nodes.every(n => (n.network || 'tcp') === 'tcp' && n['reality-opts']?.['public-key'] && !n.encryption)) {
-        return { body: JSON.stringify(androidProfiles(config, nodes)), mode: 'routing', count: nodes.length };
+    if (['android', 'windows'].includes(format) && vless && nodes.every(n => (n.network || 'tcp') === 'tcp' && n['reality-opts']?.['public-key'] && !n.encryption)) {
+        const profiles = xrayProfiles(config, nodes, aiOnly);
+        return { body: JSON.stringify(profiles), mode: 'routing', count: profiles.length };
     }
+    if (aiOnly && format !== 'nodes') throw new InvalidConfigError('AI 双选择需要 VLESS TCP REALITY 节点。');
     if (vless && format !== 'native') {
         return { body: encodeBase64(nodes.map(vlessUri).join('\n')), mode: 'nodes', count: nodes.length };
     }

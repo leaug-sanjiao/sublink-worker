@@ -87,83 +87,6 @@ async function load(kv, id) {
     return data ? JSON.parse(data) : null;
 }
 
-// Temporary authenticated migration. Only matching REALITY hosts may change.
-async function migrateSni(kv, id, library, data) {
-    const { from, to, publicKey, codes, revision, apply } = data;
-    const hosts = ['www.microsoft.com', 'www.samsung.com'];
-    if (revision !== library.revision || !hosts.includes(from) || !hosts.includes(to) || from === to ||
-        !/^[\w-]{43}$/.test(publicKey) || !Array.isArray(codes) || codes.length !== 2 ||
-        codes.some(code => !/^[\w.-]{1,100}$/.test(code))) deny();
-    const changes = [];
-    const stage = async (key, previous, value, count) => {
-        changes.push({ key, previous, value, count, check: await digest(previous) });
-    };
-    function replaceVless(line) {
-        if (!line.startsWith('vless://')) return line;
-        const url = new URL(line);
-        if (url.port !== '443' || url.searchParams.get('pbk') !== publicKey ||
-            url.searchParams.get('security') !== 'reality' || url.searchParams.get('sni') !== from) return line;
-        return line.replace('sni=' + from, 'sni=' + to);
-    }
-    for (const code of codes) {
-        const raw = await kv.get(code);
-        if (!raw?.startsWith('?')) deny();
-        const params = new URLSearchParams(raw);
-        const configId = params.get('configId');
-        if (configId) {
-            if (!/^clash_[\w.-]+$/.test(configId)) deny();
-            const value = await kv.get(configId);
-            const config = JSON.parse(value);
-            let hits = 0;
-            for (const proxy of config.proxies) {
-                if (proxy.type === 'vless' && Number(proxy.port) === 443 && proxy.servername === from &&
-                    proxy['reality-opts']?.['public-key'] === publicKey) {
-                    proxy.servername = to;
-                    hits++;
-                }
-            }
-            if (hits) await stage(configId, value, JSON.stringify(config), hits);
-        }
-        const lines = params.get('config').split('\n');
-        const next = lines.map(replaceVless);
-        const hits = lines.filter((l, i) => l !== next[i]).length;
-        if (hits) {
-            const changed = raw.replace(/([?&]config=)([^&]*)/, (_, prefix, encoded) =>
-                prefix + encoded.split(/(%0A)/i).map((part, i) => {
-                    if (i % 2 || lines[i / 2] === next[i / 2]) return part;
-                    return part.replace(/sni%3[dD][a-zA-Z0-9.-]+/, s => s.slice(6) === from ? s.slice(0, 6) + to : s);
-                }).join(''));
-            const check = new URLSearchParams(changed);
-            params.set('config', next.join('\n'));
-            if (check.toString() !== params.toString()) deny();
-            await stage(code, raw, changed, hits);
-        }
-    }
-    const key = 'library:' + id;
-    const raw = await kv.get(key);
-    if (JSON.stringify(JSON.parse(raw)) !== JSON.stringify(library)) deny();
-    const sources = library.sources.map(source => {
-        const lines = source.input.split('\n');
-        const next = lines.map(replaceVless);
-        source.input = next.join('\n');
-        return lines.filter((l, i) => l !== next[i]).length;
-    });
-    const hits = sources.reduce((a, b) => a + b, 0);
-    if (hits) {
-        library.revision = randomKey();
-        await stage(key, raw, JSON.stringify(library), hits);
-    }
-    const summary = changes.map(({ count, check }) => ({ count, check }));
-    if (apply) {
-        if (JSON.stringify(summary) !== JSON.stringify(apply)) deny();
-        for (const entry of changes) {
-            if (await kv.get(entry.key) !== entry.previous) deny();
-        }
-        for (const entry of changes) await kv.put(entry.key, entry.value);
-    }
-    return { summary, sources };
-}
-
 export function mountLibrary(app, kv, render) {
     app.post('/manage/api', async c => {
         c.header('Cache-Control', 'no-store');
@@ -185,7 +108,6 @@ export function mountLibrary(app, kv, render) {
                 await kv.put('library:' + id, JSON.stringify(library));
             }
             if (!library) throw new ServiceError('找不到来源库，请检查管理密钥或稍后重试。', 404);
-            if (data.action === 'migrateRealitySni') return c.json(await migrateSni(kv, id, library, data));
             const userById = async () => {
                 const ids = await Promise.all(library.users.map(managementId));
                 return library.users[ids.indexOf(data.id)];
